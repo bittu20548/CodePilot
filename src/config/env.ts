@@ -1,0 +1,11 @@
+import "dotenv/config";
+
+export const env = {
+  PORT: Number(process.env.PORT ?? 3000),
+
+  OLLAMA_BASE_URL:
+    process.env.OLLAMA_BASE_URL ?? "http://127.0.0.1:11434",
+
+  OLLAMA_MODEL:
+    process.env.OLLAMA_MODEL ?? "qwen2.5-coder:1.5b",
+};
