@@ -8,4 +8,7 @@ export const env = {
 
   OLLAMA_MODEL:
     process.env.OLLAMA_MODEL ?? "qwen2.5-coder:1.5b",
+
+  WORKSPACE_ROOT:
+    process.env.WORKSPACE_ROOT ?? "./workspaces",
 };
