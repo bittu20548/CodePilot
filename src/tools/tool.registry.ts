@@ -2,6 +2,7 @@
 import { listFilesTool } from "./list-files.tool";
 import { readFileTool } from "./read-file.tool";
 import { searchCodeTool } from "./search-code.tool";
+import { entryPointAnalyzerTool } from "./entry-point-analyzer.tool";
 
 const tools = new Map<string, {
   name: string;
@@ -15,7 +16,7 @@ const tools = new Map<string, {
 tools.set(listFilesTool.name, listFilesTool);
 tools.set(readFileTool.name, readFileTool);
 tools.set(searchCodeTool.name, searchCodeTool);
-
+tools.set(entryPointAnalyzerTool.name, entryPointAnalyzerTool);
 export async function executeTool(
   name: string,
   input: unknown
@@ -36,5 +37,6 @@ export function getAvailableTools() {
     name: tool.name,
     description: tool.description,
     parameters: tool.schema,
+    
   }));
 }
