@@ -2,12 +2,14 @@
 import express from "express";
 import cors from "cors";
 import aiRoutes from "./routes/ai.routes";
+import toolsRoutes from "./routes/tools.routes";
 
 const app = express();
 
 // Middleware
 app.use(cors());
 app.use(express.json());
+app.use("/api/v1/tools", toolsRoutes);
 
 // Health check
 app.get("/api/v1/health", (_req, res) => {
