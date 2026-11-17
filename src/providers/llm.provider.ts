@@ -1,3 +1,4 @@
+
 export type MessageRole = "system" | "user" | "assistant";
 
 export interface ChatMessage {
@@ -12,4 +13,9 @@ export interface ChatResult {
 
 export interface LLMProvider {
   chat(messages: ChatMessage[]): Promise<ChatResult>;
+
+  stream(
+    messages: ChatMessage[],
+    signal?: AbortSignal
+  ): AsyncGenerator<string>;
 }

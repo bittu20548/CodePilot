@@ -78,4 +78,76 @@ router.post("/chat", async (req, res) => {
   }
 });
 
+router.post("/chat/stream", async (req, res) => {
+  const parsed = chatSchema.safeParse(req.body);
+
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid request",
+    });
+  }
+
+  const { message, history } = parsed.data;
+
+  const messages = [
+    {
+      role: "system" as const,
+      content: SYSTEM_PROMPT,
+    },
+    ...history,
+    {
+      role: "user" as const,
+      content: message,
+    },
+  ];
+
+  const controller = new AbortController();
+
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      controller.abort();
+    }
+  });
+
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+
+  res.flushHeaders();
+
+  try {
+    for await (const token of llm.stream(
+      messages,
+      controller.signal
+    )) {
+      if (controller.signal.aborted) break;
+
+      res.write(
+        `event: token\ndata: ${JSON.stringify({ content: token })}\n\n`
+      );
+    }
+
+    if (!controller.signal.aborted) {
+      res.write("event: done\ndata: {\"done\":true}\n\n");
+    }
+
+    res.end();
+
+  } catch (error) {
+    console.error("Streaming error:", error);
+
+    if (!controller.signal.aborted && !res.destroyed) {
+      res.write(
+        `event: error\ndata: ${JSON.stringify({
+          error: "AI streaming failed",
+        })}\n\n`
+      );
+
+      res.end();
+    }
+  }
+});
+
+
 export default router;
