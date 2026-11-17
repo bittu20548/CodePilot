@@ -25,5 +25,26 @@ router.post("/list-files", async (req, res) => {
     });
   }
 });
+router.post("/read-file", async (req, res) => {
+  try {
+    const result = await executeTool(
+      "read_file",
+      req.body
+    );
+
+    res.status(200).json({
+      success: true,
+      data: result,
+    });
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Tool execution failed",
+    });
+  }
+});
 
 export default router;

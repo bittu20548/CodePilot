@@ -1,9 +1,18 @@
 
 import { listFilesTool } from "./list-files.tool";
+import { readFileTool } from "./read-file.tool";
 
-const tools = new Map([
-  [listFilesTool.name, listFilesTool],
-]);
+const tools = new Map<string, {
+  name: string;
+  description: string;
+  schema: {
+    parse: (input: unknown) => unknown;
+  };
+  execute: (input: unknown) => Promise<unknown>;
+}>();
+
+tools.set(listFilesTool.name, listFilesTool);
+tools.set(readFileTool.name, readFileTool);
 
 export async function executeTool(
   name: string,
