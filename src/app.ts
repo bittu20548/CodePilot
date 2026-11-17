@@ -3,6 +3,7 @@ import express from "express";
 import cors from "cors";
 import aiRoutes from "./routes/ai.routes";
 import toolsRoutes from "./routes/tools.routes";
+import agentRoutes from "./routes/agent.routes";
 
 const app = express();
 
@@ -10,6 +11,7 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 app.use("/api/v1/tools", toolsRoutes);
+app.use("/api/v1/ai/agent", agentRoutes);
 
 // Health check
 app.get("/api/v1/health", (_req, res) => {

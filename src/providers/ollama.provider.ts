@@ -15,30 +15,48 @@ interface OllamaChunk {
 
 export class OllamaProvider implements LLMProvider {
 
+  // ------------------------------------------
+  // NORMAL CHAT
+  // ------------------------------------------
+
   async chat(messages: ChatMessage[]): Promise<ChatResult> {
     const response = await fetch(
       `${env.OLLAMA_BASE_URL}/api/chat`,
       {
         method: "POST",
+
         headers: {
           "Content-Type": "application/json",
         },
+
         body: JSON.stringify({
           model: env.OLLAMA_MODEL,
           messages,
           stream: false,
+
+          format: "json",
+
+          options: {
+            temperature: 0.1,
+            num_predict: 256,
+          },
         }),
-        signal: AbortSignal.timeout(120000),
+
+        signal: AbortSignal.timeout(180000),
       }
     );
 
     if (!response.ok) {
-      throw new Error(`Ollama error: ${response.status}`);
+      throw new Error(
+        `Ollama error: ${response.status} ${response.statusText}`
+      );
     }
 
     const data = await response.json() as {
       model: string;
-      message: { content: string };
+      message: {
+        content: string;
+      };
     };
 
     return {
@@ -46,6 +64,10 @@ export class OllamaProvider implements LLMProvider {
       model: data.model,
     };
   }
+
+  // ------------------------------------------
+  // STREAMING CHAT
+  // ------------------------------------------
 
   async *stream(
     messages: ChatMessage[],
@@ -56,24 +78,36 @@ export class OllamaProvider implements LLMProvider {
       `${env.OLLAMA_BASE_URL}/api/chat`,
       {
         method: "POST",
+
         headers: {
           "Content-Type": "application/json",
         },
+
         body: JSON.stringify({
           model: env.OLLAMA_MODEL,
           messages,
           stream: true,
+
+          options: {
+            temperature: 0.1,
+            num_predict: 256,
+          },
         }),
-        signal: signal ?? AbortSignal.timeout(120000),
+
+        signal: signal ?? AbortSignal.timeout(180000),
       }
     );
 
     if (!response.ok) {
-      throw new Error(`Ollama streaming error: ${response.status}`);
+      throw new Error(
+        `Ollama streaming error: ${response.status}`
+      );
     }
 
     if (!response.body) {
-      throw new Error("Ollama returned an empty response stream");
+      throw new Error(
+        "Ollama returned an empty response stream"
+      );
     }
 
     const reader = response.body.getReader();
@@ -87,12 +121,19 @@ export class OllamaProvider implements LLMProvider {
 
         if (done) break;
 
-        buffer += decoder.decode(value, { stream: true });
+        buffer += decoder.decode(value, {
+          stream: true,
+        });
 
         let newlineIndex: number;
 
-        while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
-          const line = buffer.slice(0, newlineIndex).trim();
+        while (
+          (newlineIndex = buffer.indexOf("\n")) !== -1
+        ) {
+          const line = buffer
+            .slice(0, newlineIndex)
+            .trim();
+
           buffer = buffer.slice(newlineIndex + 1);
 
           if (!line) continue;
@@ -116,6 +157,7 @@ export class OllamaProvider implements LLMProvider {
           yield chunk.message.content;
         }
       }
+
     } finally {
       reader.releaseLock();
     }
