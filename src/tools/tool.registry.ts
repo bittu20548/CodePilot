@@ -1,6 +1,7 @@
 
 import { listFilesTool } from "./list-files.tool";
 import { readFileTool } from "./read-file.tool";
+import { searchCodeTool } from "./search-code.tool";
 
 const tools = new Map<string, {
   name: string;
@@ -13,6 +14,7 @@ const tools = new Map<string, {
 
 tools.set(listFilesTool.name, listFilesTool);
 tools.set(readFileTool.name, readFileTool);
+tools.set(searchCodeTool.name, searchCodeTool);
 
 export async function executeTool(
   name: string,
