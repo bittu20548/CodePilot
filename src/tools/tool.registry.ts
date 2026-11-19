@@ -2,25 +2,42 @@
 import { listFilesTool } from "./list-files.tool";
 import { readFileTool } from "./read-file.tool";
 import { searchCodeTool } from "./search-code.tool";
-import { entryPointAnalyzerTool } from "./entry-point-analyzer.tool";
 
-const tools = new Map<string, {
+import { projectAnalyzerTool } from "./project-analyzer.tool";
+import { dependencyAnalyzerTool } from "./dependency-analyzer.tool";
+import { entryPointAnalyzerTool } from "./entry-point-analyzer.tool";
+import { importExportAnalyzerTool } from "./import-export-analyzer.tool";
+import { repositoryAnalyzerTool } from "./repository-analyzer.tool";
+
+interface ToolDefinition {
   name: string;
   description: string;
   schema: {
     parse: (input: unknown) => unknown;
   };
   execute: (input: unknown) => Promise<unknown>;
-}>();
+}
 
+const tools = new Map<string, ToolDefinition>();
+
+// Basic filesystem tools
 tools.set(listFilesTool.name, listFilesTool);
 tools.set(readFileTool.name, readFileTool);
 tools.set(searchCodeTool.name, searchCodeTool);
+
+// Repository intelligence tools
+tools.set(projectAnalyzerTool.name, projectAnalyzerTool);
+tools.set(dependencyAnalyzerTool.name, dependencyAnalyzerTool);
 tools.set(entryPointAnalyzerTool.name, entryPointAnalyzerTool);
+tools.set(importExportAnalyzerTool.name, importExportAnalyzerTool);
+
+// Composite repository analyzer
+tools.set(repositoryAnalyzerTool.name, repositoryAnalyzerTool);
+
 export async function executeTool(
   name: string,
   input: unknown
-) {
+): Promise<unknown> {
   const tool = tools.get(name);
 
   if (!tool) {
@@ -37,6 +54,5 @@ export function getAvailableTools() {
     name: tool.name,
     description: tool.description,
     parameters: tool.schema,
-    
   }));
 }

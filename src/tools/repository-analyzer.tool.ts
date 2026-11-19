@@ -1,0 +1,343 @@
+
+import { z } from "zod";
+
+import { projectAnalyzerTool } from "./project-analyzer.tool";
+import { dependencyAnalyzerTool } from "./dependency-analyzer.tool";
+import { entryPointAnalyzerTool } from "./entry-point-analyzer.tool";
+import { importExportAnalyzerTool } from "./import-export-analyzer.tool";
+
+const schema = z.object({
+  path: z.string().min(1).max(500),
+});
+
+type Data = Record<string, any>;
+
+interface AnalysisResult {
+  status: "completed" | "failed";
+  data?: Data;
+  error?: string;
+}
+
+interface AnalyzerTool {
+  execute(input: unknown): Promise<unknown>;
+}
+
+async function runAnalyzer(
+  tool: AnalyzerTool,
+  projectPath: string
+): Promise<AnalysisResult> {
+  try {
+    const result = await tool.execute({
+      path: projectPath,
+    });
+
+    return {
+      status: "completed",
+      data: result as Data,
+    };
+  } catch (error) {
+    return {
+      status: "failed",
+      error:
+        error instanceof Error
+          ? error.message
+          : "Unknown analyzer error",
+    };
+  }
+}
+
+function getArray(
+  data: Data | undefined,
+  key: string
+): any[] {
+  const value = data?.[key];
+
+  return Array.isArray(value) ? value : [];
+}
+
+function buildRepositoryContext(
+  structure: Data | undefined,
+  dependencies: Data | undefined,
+  entryPoints: Data | undefined,
+  imports: Data | undefined
+): string {
+  const lines: string[] = [];
+
+  const structureSummary = structure?.summary ?? {};
+  const dependencySummary = dependencies?.summary ?? {};
+  const importSummary = imports?.summary ?? {};
+
+  lines.push("# Repository Overview");
+  lines.push("");
+
+  lines.push(
+    `Project type: ${structure?.projectType ?? "Unknown"}`
+  );
+
+  if (dependencies?.package) {
+    lines.push(
+      `Project name: ${dependencies.package.name ?? "Unknown"}`
+    );
+
+    lines.push(
+      `Project version: ${dependencies.package.version ?? "Unknown"}`
+    );
+
+    lines.push(
+      `Module type: ${dependencies.package.type ?? "Unknown"}`
+    );
+  }
+
+  lines.push("");
+  lines.push("## Project Structure");
+
+  lines.push(
+    `Total files: ${structureSummary.totalFiles ?? 0}`
+  );
+
+  lines.push(
+    `Total directories: ${structureSummary.totalDirectories ?? 0}`
+  );
+
+  lines.push("");
+  lines.push("Root files:");
+
+  const rootFiles = getArray(structure, "rootFiles");
+
+  for (const file of rootFiles) {
+    lines.push(`- ${file}`);
+  }
+
+  lines.push("");
+  lines.push("Important configuration files:");
+
+  const configFiles = getArray(structure, "configFiles");
+
+  for (const file of configFiles) {
+    lines.push(`- ${file}`);
+  }
+
+  lines.push("");
+  lines.push("## File Extensions");
+
+  const extensions = structure?.extensions ?? {};
+
+  for (const [extension, count] of Object.entries(extensions)) {
+    lines.push(`- ${extension}: ${count}`);
+  }
+
+  lines.push("");
+  lines.push("## Dependencies");
+
+  lines.push(
+    `Runtime dependencies: ${dependencySummary.dependencies ?? 0}`
+  );
+
+  lines.push(
+    `Development dependencies: ${dependencySummary.devDependencies ?? 0}`
+  );
+
+  lines.push(
+    `Peer dependencies: ${dependencySummary.peerDependencies ?? 0}`
+  );
+
+  lines.push(
+    `Optional dependencies: ${dependencySummary.optionalDependencies ?? 0}`
+  );
+
+  lines.push(
+    `Package manager: ${dependencies?.packageManager ?? "Unknown"}`
+  );
+
+  const scripts = dependencies?.scripts ?? {};
+
+  lines.push("");
+  lines.push("Available scripts:");
+
+  for (const [name, command] of Object.entries(scripts)) {
+    lines.push(`- ${name}: ${command}`);
+  }
+
+  lines.push("");
+  lines.push("Runtime dependencies:");
+
+  for (const [name, version] of Object.entries(
+    dependencies?.dependencies ?? {}
+  )) {
+    lines.push(`- ${name}: ${version}`);
+  }
+
+  lines.push("");
+  lines.push("Development dependencies:");
+
+  for (const [name, version] of Object.entries(
+    dependencies?.devDependencies ?? {}
+  )) {
+    lines.push(`- ${name}: ${version}`);
+  }
+
+  lines.push("");
+  lines.push("## Entry Point Candidates");
+
+  const candidates = getArray(entryPoints, "entryPoints");
+
+  if (candidates.length === 0) {
+    lines.push("No entry point candidates detected.");
+  } else {
+    for (const candidate of candidates) {
+      lines.push(
+        `- ${candidate.file} (source: ${candidate.source}, confidence: ${candidate.confidence})`
+      );
+    }
+  }
+
+  lines.push("");
+  lines.push("## Import Relationships");
+
+  lines.push(
+    `Total relationships: ${importSummary.totalRelationships ?? 0}`
+  );
+
+  lines.push(
+    `Internal imports: ${importSummary.internalImports ?? 0}`
+  );
+
+  lines.push(
+    `External imports: ${importSummary.externalImports ?? 0}`
+  );
+
+  lines.push(
+    `Unresolved imports: ${importSummary.unresolvedImports ?? 0}`
+  );
+
+  const relationships = getArray(imports, "relationships");
+
+  for (const relationship of relationships) {
+    lines.push(
+      `- ${relationship.from} -> ${relationship.to ?? "Unresolved"}`
+    );
+
+    lines.push(
+      `  Import: ${relationship.specifier} (${relationship.syntax}, ${relationship.type})`
+    );
+  }
+
+  lines.push("");
+  lines.push("## File Exports");
+
+  const fileExports = getArray(imports, "fileExports");
+
+  for (const item of fileExports) {
+    if (item.exports?.length > 0) {
+      lines.push(
+        `- ${item.file}: ${item.exports.join(", ")}`
+      );
+    }
+  }
+
+  lines.push("");
+  lines.push("## Analysis Limitations");
+
+  lines.push(
+    "- Entry points are candidates, not guaranteed runtime entry points."
+  );
+
+  lines.push(
+    "- Import relationships are based on static analysis."
+  );
+
+  lines.push(
+    "- Complex syntax and path aliases may not be fully resolved."
+  );
+
+  lines.push(
+    "- This analysis does not execute repository code."
+  );
+
+  return lines.join("\n");
+}
+
+export const repositoryAnalyzerTool = {
+  name: "analyze_repository",
+
+  description:
+    "Analyze an entire repository by combining project structure, dependencies, entry points, imports and exports into unified repository context.",
+
+  schema,
+
+  async execute(input: unknown) {
+    const { path: projectPath } = schema.parse(input);
+
+    const [
+      structureResult,
+      dependencyResult,
+      entryPointResult,
+      importExportResult,
+    ] = await Promise.all([
+      runAnalyzer(projectAnalyzerTool, projectPath),
+      runAnalyzer(dependencyAnalyzerTool, projectPath),
+      runAnalyzer(entryPointAnalyzerTool, projectPath),
+      runAnalyzer(importExportAnalyzerTool, projectPath),
+    ]);
+
+    const results = {
+      structure: structureResult,
+      dependencies: dependencyResult,
+      entryPoints: entryPointResult,
+      importsExports: importExportResult,
+    };
+
+    const allResults = Object.values(results);
+
+    const completed = allResults.filter(
+      (result) => result.status === "completed"
+    ).length;
+
+    const failed = allResults.filter(
+      (result) => result.status === "failed"
+    ).length;
+
+    const structure = structureResult.data;
+    const dependencies = dependencyResult.data;
+    const entryPoints = entryPointResult.data;
+    const imports = importExportResult.data;
+
+    const repositoryContext = buildRepositoryContext(
+      structure,
+      dependencies,
+      entryPoints,
+      imports
+    );
+
+    return {
+      project: projectPath,
+
+      status: failed === 0 ? "completed" : "partial",
+
+      summary: {
+        analyzersRun: 4,
+        analyzersCompleted: completed,
+        analyzersFailed: failed,
+
+        totalFiles:
+          structure?.summary?.totalFiles ?? 0,
+
+        totalDirectories:
+          structure?.summary?.totalDirectories ?? 0,
+
+        totalDependencies:
+          dependencies?.summary?.total ?? 0,
+
+        entryPointCandidates:
+          getArray(entryPoints, "entryPoints").length,
+
+        importRelationships:
+          imports?.summary?.totalRelationships ?? 0,
+      },
+
+      analysis: results,
+
+      repositoryContext,
+    };
+  },
+};
