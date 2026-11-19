@@ -7,12 +7,21 @@ import type { EmbeddingProvider } from "../providers/embedding.provider";
 import { chunkCode } from "./code-chunker";
 import { VectorStore } from "./vector-store";
 
+// Only actual source-code files are indexed.
 const ALLOWED_EXTENSIONS = new Set([
-  ".js", ".jsx", ".mjs", ".cjs",
-  ".ts", ".tsx", ".mts", ".cts",
-  ".py", ".java", ".go", ".rs",
-  ".php", ".json", ".md",
-  ".html", ".css"
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
+  ".py",
+  ".java",
+  ".go",
+  ".rs",
+  ".php"
 ]);
 
 const IGNORED_DIRECTORIES = new Set([
@@ -23,7 +32,9 @@ const IGNORED_DIRECTORIES = new Set([
   "coverage",
   ".next",
   ".turbo",
-  "vendor"
+  "vendor",
+  "__pycache__",
+  ".venv"
 ]);
 
 const IGNORED_FILES = new Set([
@@ -48,6 +59,7 @@ interface IndexFailure {
 export interface RepositoryIndexResult {
   status: "completed" | "partial" | "failed";
   workspace: string;
+
   summary: {
     filesAvailable: number;
     filesScanned: number;
@@ -57,11 +69,14 @@ export interface RepositoryIndexResult {
     totalCharacters: number;
     storedVectors: number;
   };
+
   indexedFiles: string[];
   failedFiles: IndexFailure[];
+
   store: VectorStore;
 }
 
+// Check whether a file should be indexed.
 function isEligibleFile(file: string): boolean {
   const extension = path.extname(file).toLowerCase();
   const filename = path.basename(file).toLowerCase();
@@ -92,8 +107,10 @@ export async function indexRepository(
   files: string[],
   embeddingProvider: EmbeddingProvider
 ): Promise<RepositoryIndexResult> {
+
   const store = new VectorStore();
 
+  // Filter eligible files and enforce scan limit.
   const candidates = files
     .filter(isEligibleFile)
     .slice(0, MAX_FILES);
@@ -106,23 +123,27 @@ export async function indexRepository(
   let totalCharacters = 0;
 
   for (const file of candidates) {
+
     if (totalCharacters >= MAX_TOTAL_CHARS) {
       break;
     }
 
     try {
-      // 1. Read source code safely from the workspace.
+      // 1. Read file safely.
       const content = await readWorkspaceFile(
         `${workspace}/${file}`
       );
 
-      // 2. Enforce per-file and total indexing limits.
+      // 2. Apply file and repository size limits.
       const remainingChars =
         MAX_TOTAL_CHARS - totalCharacters;
 
       const limitedContent = content.slice(
         0,
-        Math.min(MAX_FILE_CHARS, remainingChars)
+        Math.min(
+          MAX_FILE_CHARS,
+          remainingChars
+        )
       );
 
       filesScanned++;
@@ -132,7 +153,7 @@ export async function indexRepository(
         continue;
       }
 
-      // 3. Split source code into chunks.
+      // 3. Split source code into meaningful chunks.
       const chunks = chunkCode(
         limitedContent,
         file,
@@ -146,7 +167,7 @@ export async function indexRepository(
         continue;
       }
 
-      // 4. Generate embeddings and store the chunks.
+      // 4. Generate embeddings and store vectors.
       await store.addChunks(
         chunks,
         embeddingProvider
@@ -156,6 +177,7 @@ export async function indexRepository(
       totalChunks += chunks.length;
 
     } catch (error) {
+
       failedFiles.push({
         file,
         error:
@@ -163,20 +185,26 @@ export async function indexRepository(
             ? error.message
             : "Unknown indexing error"
       });
+
     }
   }
 
-  let status: RepositoryIndexResult["status"] = "completed";
+  // 5. Determine indexing status.
+  let status: RepositoryIndexResult["status"] =
+    "completed";
 
   if (failedFiles.length > 0) {
-    status = indexedFiles.length > 0
-      ? "partial"
-      : "failed";
+    status =
+      indexedFiles.length > 0
+        ? "partial"
+        : "failed";
   }
 
+  // 6. Return indexing report and vector store.
   return {
     status,
     workspace,
+
     summary: {
       filesAvailable: files.length,
       filesScanned,
@@ -186,6 +214,7 @@ export async function indexRepository(
       totalCharacters,
       storedVectors: store.size
     },
+
     indexedFiles,
     failedFiles,
     store
