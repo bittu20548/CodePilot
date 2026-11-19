@@ -20,126 +20,133 @@ interface CodeBlock {
   content: string;
 }
 
+interface ParserState {
+  curly: number;
+  square: number;
+  round: number;
+  quote: string | null;
+  escaped: boolean;
+  blockComment: boolean;
+}
+
 const DEFAULT_MAX_LINES = 40;
 const DEFAULT_OVERLAP_LINES = 5;
 
-// Detect common JavaScript and TypeScript declarations.
-const BLOCK_PATTERNS = [
-  {
-    type: "class" as const,
-    regex: /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+\w+/,
-  },
-  {
-    type: "function" as const,
-    regex: /^\s*(?:(?:export|default|async)\s+)*(?:function\s*\*?\s+\w+|(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:function|\([^)]*\)\s*=>|\w+\s*=>))/,
-  },
+// Recognize common top-level JavaScript and TypeScript declarations.
+const DECLARATION_PATTERNS = [
+  /^\s*(?:(?:export|default|async|declare)\s+)*(?:function\s*\*?\s+\w+|function\s*\()/,
+
+  /^\s*(?:(?:export|default|declare|abstract)\s+)*class\s+\w+/,
+
+  /^\s*(?:(?:export|declare)\s+)*(?:const|let|var)\s+/,
+
+  /^\s*(?:(?:export|declare)\s+)*(?:interface|type|enum|namespace)\s+\w+/,
+
+  /^\s*import\s+/,
+
+  /^\s*export\s+(?:\{|\*|type\s+)/,
 ];
 
-function detectBlockType(
+function detectDeclaration(
   line: string
-): CodeChunk["type"] | null {
-  for (const pattern of BLOCK_PATTERNS) {
-    if (pattern.regex.test(line)) {
-      return pattern.type;
+): boolean {
+  return DECLARATION_PATTERNS.some(
+    (pattern) => pattern.test(line)
+  );
+}
+
+function detectChunkType(
+  content: string
+): CodeChunk["type"] {
+  const lines = content.split(/\r?\n/);
+
+  for (const line of lines) {
+    if (/^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\b/.test(line)) {
+      return "function";
+    }
+
+    if (/^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\b/.test(line)) {
+      return "class";
     }
   }
 
-  return null;
+  return "block";
 }
 
-function countBraces(line: string): number {
-  let count = 0;
-  let quote: string | null = null;
-  let escaped = false;
+// Tracks braces while ignoring strings and comments.
+function updateParserState(
+  line: string,
+  state: ParserState
+): void {
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i];
+    const next = line[i + 1];
 
-  for (const char of line) {
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-
-    if (char === "\\" && quote) {
-      escaped = true;
-      continue;
-    }
-
-    if (quote) {
-      if (char === quote) {
-        quote = null;
+    if (state.blockComment) {
+      if (char === "*" && next === "/") {
+        state.blockComment = false;
+        i++;
       }
+
+      continue;
+    }
+
+    if (state.quote !== null) {
+      if (state.escaped) {
+        state.escaped = false;
+        continue;
+      }
+
+      if (char === "\\") {
+        state.escaped = true;
+        continue;
+      }
+
+      if (char === state.quote) {
+        state.quote = null;
+      }
+
+      continue;
+    }
+
+    if (char === "/" && next === "/") {
+      break;
+    }
+
+    if (char === "/" && next === "*") {
+      state.blockComment = true;
+      i++;
       continue;
     }
 
     if (
-      char === '"' ||
       char === "'" ||
+      char === '"' ||
       char === "`"
     ) {
-      quote = char;
+      state.quote = char;
       continue;
     }
 
-    if (char === "{") count++;
-    if (char === "}") count--;
-  }
+    if (char === "{") state.curly++;
+    if (char === "}") state.curly--;
 
-  return count;
+    if (char === "[") state.square++;
+    if (char === "]") state.square--;
+
+    if (char === "(") state.round++;
+    if (char === ")") state.round--;
+  }
 }
 
-function findBlocks(source: string): CodeBlock[] {
-  const lines = source.split(/\r?\n/);
-  const blocks: CodeBlock[] = [];
-
-  let current:
-    | {
-        startLine: number;
-        type: CodeChunk["type"];
-        braceDepth: number;
-      }
-    | undefined;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    if (!current) {
-      const type = detectBlockType(line);
-
-      if (!type) continue;
-
-      current = {
-        startLine: i + 1,
-        type,
-        braceDepth: countBraces(line),
-      };
-    } else {
-      current.braceDepth += countBraces(line);
-    }
-
-    if (current && current.braceDepth <= 0) {
-      const start = current.startLine - 1;
-
-      blocks.push({
-        startLine: current.startLine,
-        endLine: i + 1,
-        type: current.type,
-        content: lines.slice(start, i + 1).join("\n"),
-      });
-
-      current = undefined;
-    }
-  }
-
-  // Keep unfinished declarations rather than silently dropping them.
-  if (current) {
-    blocks.push({
-      startLine: current.startLine,
-      endLine: lines.length,
-      type: current.type,
-      content: lines.slice(current.startLine - 1).join("\n"),
-    });
-  }
-
-  return blocks;
+function isTopLevel(state: ParserState): boolean {
+  return (
+    state.curly === 0 &&
+    state.square === 0 &&
+    state.round === 0 &&
+    state.quote === null &&
+    !state.blockComment
+  );
 }
 
 function splitLargeBlock(
@@ -157,7 +164,10 @@ function splitLargeBlock(
   let offset = 0;
 
   while (offset < lines.length) {
-    const end = Math.min(offset + maxLines, lines.length);
+    const end = Math.min(
+      offset + maxLines,
+      lines.length
+    );
 
     result.push({
       startLine: block.startLine + offset,
@@ -166,12 +176,81 @@ function splitLargeBlock(
       content: lines.slice(offset, end).join("\n"),
     });
 
-    if (end === lines.length) break;
+    if (end === lines.length) {
+      break;
+    }
 
-    offset = Math.max(end - overlapLines, offset + 1);
+    offset = end - overlapLines;
   }
 
   return result;
+}
+
+function findBlocks(source: string): CodeBlock[] {
+  const lines = source.split(/\r?\n/);
+
+  const blocks: CodeBlock[] = [];
+
+  const state: ParserState = {
+    curly: 0,
+    square: 0,
+    round: 0,
+    quote: null,
+    escaped: false,
+    blockComment: false,
+  };
+
+  let currentStart = 0;
+
+  function saveBlock(endExclusive: number): void {
+    let start = currentStart;
+    let end = endExclusive;
+
+    // Ignore empty lines at chunk boundaries.
+    while (start < end && !lines[start].trim()) {
+      start++;
+    }
+
+    while (end > start && !lines[end - 1].trim()) {
+      end--;
+    }
+
+    if (start >= end) {
+      return;
+    }
+
+    const content = lines
+      .slice(start, end)
+      .join("\n");
+
+    blocks.push({
+      startLine: start + 1,
+      endLine: end,
+      type: detectChunkType(content),
+      content,
+    });
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+
+    // Start a new chunk only at a top-level declaration.
+    if (
+      isTopLevel(state) &&
+      detectDeclaration(line) &&
+      i > currentStart
+    ) {
+      saveBlock(i);
+      currentStart = i;
+    }
+
+    updateParserState(line, state);
+  }
+
+  // Preserve everything remaining in the file.
+  saveBlock(lines.length);
+
+  return blocks;
 }
 
 export function chunkCode(
@@ -179,8 +258,11 @@ export function chunkCode(
   filePath: string,
   options: ChunkOptions = {}
 ): CodeChunk[] {
-  const maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
-  const overlapLines = options.overlapLines ?? DEFAULT_OVERLAP_LINES;
+  const maxLines =
+    options.maxLines ?? DEFAULT_MAX_LINES;
+
+  const overlapLines =
+    options.overlapLines ?? DEFAULT_OVERLAP_LINES;
 
   if (
     !Number.isInteger(maxLines) ||
@@ -192,32 +274,11 @@ export function chunkCode(
     throw new Error("Invalid chunking options");
   }
 
-  if (!source.trim()) return [];
+  if (!source.trim()) {
+    return [];
+  }
 
   const blocks = findBlocks(source);
-
-  // If no recognizable declaration exists, use line-based chunks.
-  if (blocks.length === 0) {
-    const lines = source.split(/\r?\n/);
-
-    return splitLargeBlock(
-      {
-        startLine: 1,
-        endLine: lines.length,
-        type: "block",
-        content: source,
-      },
-      maxLines,
-      overlapLines
-    ).map((block, index) => ({
-      id: `${filePath}:${block.startLine}-${block.endLine}:${index}`,
-      filePath,
-      startLine: block.startLine,
-      endLine: block.endLine,
-      content: block.content,
-      type: block.type,
-    }));
-  }
 
   const chunks: CodeChunk[] = [];
 
