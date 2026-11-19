@@ -1,8 +1,3 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Get a free hosted Postgres database in seconds: `npx create-db`
-
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -10,4 +5,57 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+enum ChunkType {
+  function
+  class
+  block
+}
+
+model Repository {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  rootPath  String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  files CodeFile[]
+
+  @@unique([name, rootPath])
+  @@map("repositories")
+}
+
+model CodeFile {
+  id           String   @id @default(uuid()) @db.Uuid
+  repositoryId String   @db.Uuid
+  path         String
+  language     String?
+  contentHash  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  repository Repository  @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+  chunks     CodeChunk[]
+
+  @@unique([repositoryId, path])
+  @@index([repositoryId])
+  @@map("code_files")
+}
+
+model CodeChunk {
+  id         String    @id @default(uuid()) @db.Uuid
+  fileId     String    @db.Uuid
+  chunkIndex Int
+  startLine  Int
+  endLine    Int
+  content    String    @db.Text
+  type       ChunkType
+  createdAt  DateTime  @default(now())
+
+  file CodeFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@unique([fileId, chunkIndex])
+  @@index([fileId])
+  @@map("code_chunks")
 }
