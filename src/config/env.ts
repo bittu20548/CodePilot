@@ -1,3 +1,5 @@
+
+
 import "dotenv/config";
 
 export const env = {
@@ -8,6 +10,9 @@ export const env = {
 
   OLLAMA_MODEL:
     process.env.OLLAMA_MODEL ?? "qwen2.5-coder:1.5b",
+
+  OLLAMA_EMBEDDING_MODEL:
+    process.env.OLLAMA_EMBEDDING_MODEL ?? "nomic-embed-text",
 
   WORKSPACE_ROOT:
     process.env.WORKSPACE_ROOT ?? "./workspaces",
