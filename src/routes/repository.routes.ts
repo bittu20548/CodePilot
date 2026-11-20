@@ -94,8 +94,10 @@ router.post("/ask", async (req, res) => {
       });
     }
 
-    // 3. Index source files into PostgreSQL.
+    // 3. Track indexing results.
     const indexedFiles: string[] = [];
+    const skippedFiles: string[] = [];
+
     const failedFiles: Array<{
       file: string;
       error: string;
@@ -103,6 +105,7 @@ router.post("/ask", async (req, res) => {
 
     let totalChunks = 0;
 
+    // 4. Index source files.
     for (const file of files) {
       const extension = path.extname(file).toLowerCase();
 
@@ -123,11 +126,18 @@ router.post("/ask", async (req, res) => {
         const result = await vectorStore.indexFile(
           workspace,
           file,
+          content,
           chunks
         );
 
-        indexedFiles.push(file);
+        if (result.status === "skipped") {
+          skippedFiles.push(file);
+        } else {
+          indexedFiles.push(file);
+        }
+
         totalChunks += result.chunksIndexed;
+
       } catch (error) {
         failedFiles.push({
           file,
@@ -139,7 +149,11 @@ router.post("/ask", async (req, res) => {
       }
     }
 
-    if (indexedFiles.length === 0) {
+    // 5. Check whether indexing produced usable results.
+    const processedFiles =
+      indexedFiles.length + skippedFiles.length;
+
+    if (processedFiles === 0) {
       return res.status(500).json({
         success: false,
         message: "No source files could be indexed",
@@ -147,13 +161,14 @@ router.post("/ask", async (req, res) => {
       });
     }
 
-    // 4. Retrieve relevant chunks from persistent PostgreSQL storage.
+    // 6. Retrieve relevant chunks from PostgreSQL.
     const searchResults = await vectorStore.search(
       message,
+      workspace,
       5
     );
 
-    // 5. Build source-code context.
+    // 7. Build source-code context.
     const relevantCode = searchResults
       .map((item, index) => `
 SOURCE ${index + 1}
@@ -165,7 +180,7 @@ ${item.content}
 `)
       .join("\n");
 
-    // 6. Prepare LLM messages.
+    // 8. Prepare LLM messages.
     const systemPrompt = `
 You are CodePilot, an AI software engineering assistant.
 
@@ -211,12 +226,12 @@ Answer using the available evidence.
       },
     ];
 
-    // 7. Generate answer.
+    // 9. Generate answer using local LLM.
     const llmResult = await ollamaProvider.chat(messages);
 
     const answer = extractAnswer(llmResult.content);
 
-    // 8. Return response.
+    // 10. Return final response.
     return res.status(200).json({
       success: true,
       answer,
@@ -226,17 +241,27 @@ Answer using the available evidence.
 
       retrieval: {
         method: "postgres-pgvector",
+
         indexingStatus:
           failedFiles.length > 0 ? "partial" : "completed",
+
         filesIndexed: indexedFiles.length,
+        filesSkipped: skippedFiles.length,
+        filesProcessed: processedFiles,
+
         chunksIndexed: totalChunks,
         relevantChunks: searchResults.length,
+
         filesIncluded: [
           ...new Set(
             searchResults.map((item) => item.filePath)
           ),
         ],
+
+        indexedFiles,
+        skippedFiles,
         failedFiles,
+
         results: searchResults.map((item) => ({
           filePath: item.filePath,
           startLine: item.startLine,
@@ -245,6 +270,7 @@ Answer using the available evidence.
         })),
       },
     });
+
   } catch (error) {
     console.error("Repository question failed:", error);
 

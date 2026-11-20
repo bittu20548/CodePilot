@@ -47,7 +47,7 @@ async function main() {
 
     console.log("Source files found:", files.length);
 
-    // 2. Read, chunk and persist each source file.
+    // 2. Read, chunk and index each file.
     for (const file of files) {
       console.log("\nIndexing:", file);
 
@@ -63,11 +63,13 @@ async function main() {
       const result = await vectorStore.indexFile(
         workspace,
         file,
+        content,
         chunks
       );
 
       console.log("File ID:", result.fileId);
-      console.log("Chunks indexed:", result.chunksIndexed);
+      console.log("Chunks:", result.chunksIndexed);
+      console.log("Index status:", result.status);
     }
 
     // 3. Search persistent vectors.
@@ -75,19 +77,27 @@ async function main() {
 
     console.log("\nSearching:", query);
 
-    const results = await vectorStore.search(query, 5);
+    const results = await vectorStore.search(
+      query,
+      workspace,
+      5
+    );
 
     console.log("\n========== SEARCH RESULTS ==========");
 
     for (const result of results) {
       console.log("\nFile:", result.filePath);
-      console.log("Lines:", `${result.startLine}-${result.endLine}`);
+      console.log(
+        "Lines:",
+        `${result.startLine}-${result.endLine}`
+      );
       console.log("Similarity:", result.score.toFixed(4));
       console.log("Code:\n", result.content);
     }
 
     console.log("\n====================================");
     console.log("PERSISTENT VECTOR TEST COMPLETED");
+
   } catch (error) {
     console.error("Persistent vector test failed:", error);
     process.exitCode = 1;

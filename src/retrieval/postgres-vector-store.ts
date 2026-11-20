@@ -21,6 +21,12 @@ export interface PostgresSearchResult {
 export interface IndexFileResult {
   fileId: string;
   chunksIndexed: number;
+  status: "indexed" | "skipped";
+}
+
+interface EmbeddedChunk {
+  chunk: CodeChunk;
+  vectorLiteral: string;
 }
 
 export class PostgresVectorStore {
@@ -44,18 +50,28 @@ export class PostgresVectorStore {
     return `[${embedding.join(",")}]`;
   }
 
-  async indexFile(
-    workspace: string,
-    filePath: string,
-    chunks: CodeChunk[]
-  ): Promise<IndexFileResult> {
-    const rootPath = path.resolve(
+  private getRootPath(workspace: string): string {
+    return path.resolve(
       process.cwd(),
       env.WORKSPACE_ROOT,
       workspace
     );
+  }
 
-    // 1. Create or find the repository.
+  async indexFile(
+    workspace: string,
+    filePath: string,
+    fileContent: string,
+    chunks: CodeChunk[]
+  ): Promise<IndexFileResult> {
+    const rootPath = this.getRootPath(workspace);
+
+    // 1. Generate SHA-256 hash of complete file.
+    const contentHash = createHash("sha256")
+      .update(fileContent)
+      .digest("hex");
+
+    // 2. Create or find repository.
     const repository = await prisma.repository.upsert({
       where: {
         name_rootPath: {
@@ -70,132 +86,184 @@ export class PostgresVectorStore {
       update: {},
     });
 
-    // 2. Calculate a content hash.
-    const contentHash = createHash("sha256")
-      .update(chunks.map((chunk) => chunk.content).join("\n"))
-      .digest("hex");
-
-    // 3. Create or update the file record.
-    const extension = path.extname(filePath).toLowerCase();
-
-    const file = await prisma.codeFile.upsert({
+    // 3. Check whether the file has changed.
+    const existingFile = await prisma.codeFile.findUnique({
       where: {
         repositoryId_path: {
           repositoryId: repository.id,
           path: filePath,
         },
       },
-      create: {
-        repositoryId: repository.id,
-        path: filePath,
-        language: extension.replace(".", "") || null,
-        contentHash,
-      },
-      update: {
-        language: extension.replace(".", "") || null,
-        contentHash,
-      },
     });
 
-    // 4. Generate embeddings and persist chunks.
-    for (let index = 0; index < chunks.length; index++) {
-      const chunk = chunks[index];
+    if (existingFile?.contentHash === contentHash) {
+      const existingChunkCount = await prisma.codeChunk.count({
+        where: {
+          fileId: existingFile.id,
+        },
+      });
 
+      return {
+        fileId: existingFile.id,
+        chunksIndexed: existingChunkCount,
+        status: "skipped",
+      };
+    }
+
+    // 4. Generate embeddings before database updates.
+    const embeddedChunks: EmbeddedChunk[] = [];
+
+    for (const chunk of chunks) {
       const embedding = await this.embeddingProvider.embed(
         chunk.content
       );
 
-      const vectorLiteral = this.toVectorLiteral(embedding);
+      embeddedChunks.push({
+        chunk,
+        vectorLiteral: this.toVectorLiteral(embedding),
+      });
+    }
 
-      // Save relational chunk data using Prisma.
-      const savedChunk = await prisma.codeChunk.upsert({
+    // 5. Persist file, chunks and vectors transactionally.
+    const result = await prisma.$transaction(async (tx) => {
+      const file = await tx.codeFile.upsert({
         where: {
-          fileId_chunkIndex: {
-            fileId: file.id,
-            chunkIndex: index,
+          repositoryId_path: {
+            repositoryId: repository.id,
+            path: filePath,
           },
         },
         create: {
-          fileId: file.id,
-          chunkIndex: index,
-          startLine: chunk.startLine,
-          endLine: chunk.endLine,
-          content: chunk.content,
-          type: chunk.type,
+          repositoryId: repository.id,
+          path: filePath,
+          language:
+            path.extname(filePath).replace(".", "") || null,
+          contentHash,
         },
         update: {
-          startLine: chunk.startLine,
-          endLine: chunk.endLine,
-          content: chunk.content,
-          type: chunk.type,
+          language:
+            path.extname(filePath).replace(".", "") || null,
+          contentHash,
         },
       });
 
-      // Save the vector using PostgreSQL's native pgvector type.
-      await prisma.$executeRaw`
-        UPDATE "code_chunks"
-        SET "embedding" = ${vectorLiteral}::vector
-        WHERE "id" = ${savedChunk.id}::uuid
-      `;
-    }
+      for (
+        let index = 0;
+        index < embeddedChunks.length;
+        index++
+      ) {
+        const item = embeddedChunks[index];
 
-    // 5. Remove obsolete chunks if the file became shorter.
-    await prisma.codeChunk.deleteMany({
-      where: {
-        fileId: file.id,
-        chunkIndex: {
-          gte: chunks.length,
+        const savedChunk = await tx.codeChunk.upsert({
+          where: {
+            fileId_chunkIndex: {
+              fileId: file.id,
+              chunkIndex: index,
+            },
+          },
+          create: {
+            fileId: file.id,
+            chunkIndex: index,
+            startLine: item.chunk.startLine,
+            endLine: item.chunk.endLine,
+            content: item.chunk.content,
+            type: item.chunk.type,
+          },
+          update: {
+            startLine: item.chunk.startLine,
+            endLine: item.chunk.endLine,
+            content: item.chunk.content,
+            type: item.chunk.type,
+          },
+        });
+
+        await tx.$executeRaw`
+          UPDATE "code_chunks"
+          SET "embedding" = ${item.vectorLiteral}::vector
+          WHERE "id" = ${savedChunk.id}::uuid
+        `;
+      }
+
+      // Remove chunks that no longer exist.
+      await tx.codeChunk.deleteMany({
+        where: {
+          fileId: file.id,
+          chunkIndex: {
+            gte: embeddedChunks.length,
+          },
         },
-      },
+      });
+
+      return {
+        fileId: file.id,
+        chunksIndexed: embeddedChunks.length,
+      };
     });
 
     return {
-      fileId: file.id,
-      chunksIndexed: chunks.length,
+      ...result,
+      status: "indexed",
     };
   }
 
   async search(
     query: string,
+    workspace: string,
     topK: number = 5
   ): Promise<PostgresSearchResult[]> {
     if (!query.trim()) {
       throw new Error("Search query cannot be empty");
     }
 
-    if (!Number.isInteger(topK) || topK < 1 || topK > 100) {
+    if (
+      !Number.isInteger(topK) ||
+      topK < 1 ||
+      topK > 100
+    ) {
       throw new Error("topK must be between 1 and 100");
     }
 
-    // 1. Generate an embedding for the question.
-    const queryEmbedding = await this.embeddingProvider.embed(query);
+    // 1. Generate query embedding.
+    const queryEmbedding =
+      await this.embeddingProvider.embed(query);
 
-    const vectorLiteral = this.toVectorLiteral(queryEmbedding);
+    const vectorLiteral =
+      this.toVectorLiteral(queryEmbedding);
 
-    // 2. Search PostgreSQL using cosine distance.
-    const results = await prisma.$queryRaw<PostgresSearchResult[]>`
-      SELECT
-        cc."id",
-        cf."path" AS "filePath",
-        cc."startLine",
-        cc."endLine",
-        cc."content",
-        cc."type"::text AS "type",
-        (
-          1 - (cc."embedding" <=> ${vectorLiteral}::vector)
-        )::float8 AS "score"
+    const rootPath = this.getRootPath(workspace);
 
-      FROM "code_chunks" cc
+    // 2. Search only the requested repository.
+    const results =
+      await prisma.$queryRaw<PostgresSearchResult[]>`
+        SELECT
+          cc."id",
+          cf."path" AS "filePath",
+          cc."startLine",
+          cc."endLine",
+          cc."content",
+          cc."type"::text AS "type",
+          (
+            1 - (cc."embedding" <=> ${vectorLiteral}::vector)
+          )::float8 AS "score"
 
-      INNER JOIN "code_files" cf
-        ON cf."id" = cc."fileId"
+        FROM "code_chunks" cc
 
-      WHERE cc."embedding" IS NOT NULL
+        INNER JOIN "code_files" cf
+          ON cf."id" = cc."fileId"
 
-      ORDER BY cc."embedding" <=> ${vectorLiteral}::vector ASC
+        INNER JOIN "repositories" r
+          ON r."id" = cf."repositoryId"
 
-      LIMIT ${topK}
-    `;
+        WHERE
+          cc."embedding" IS NOT NULL
+          AND r."name" = ${workspace}
+          AND r."rootPath" = ${rootPath}
+
+        ORDER BY
+          cc."embedding" <=> ${vectorLiteral}::vector ASC
+
+        LIMIT ${topK}
+      `;
 
     return results;
   }
