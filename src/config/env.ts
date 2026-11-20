@@ -1,5 +1,4 @@
 
-
 import "dotenv/config";
 
 export const env = {
@@ -16,4 +15,7 @@ export const env = {
 
   WORKSPACE_ROOT:
     process.env.WORKSPACE_ROOT ?? "./workspaces",
+
+  DATABASE_URL:
+    process.env.DATABASE_URL ?? "",
 };
