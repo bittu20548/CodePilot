@@ -64,13 +64,24 @@ interface ToolObservation {
   error?: string;
 }
 
-const ALLOWED_TOOLS: Set<string> = new Set(
+interface FunctionEvidence {
+  name: string;
+  file: string;
+  declarationLine: number;
+  returnLine?: number;
+  returnExpression?: string;
+  bodyFound: boolean;
+  commentsPresent: boolean;
+  exported: boolean;
+  relatedDeclaration?: {
+    name: string;
+    line: number;
+  };
+}
+
+const ALLOWED_TOOLS = new Set<string>(
   AGENT_TOOLS.map((tool) => tool.name)
 );
-
-// --------------------------------------------------
-// 1. Parse model actions
-// --------------------------------------------------
 
 function parseAgentAction(content: string): AgentAction {
   let parsed: unknown;
@@ -140,10 +151,6 @@ function parseAgentAction(content: string): AgentAction {
   throw new Error("Invalid agent action format");
 }
 
-// --------------------------------------------------
-// 2. Workspace path validation
-// --------------------------------------------------
-
 function validateToolPath(
   input: Record<string, unknown>,
   workspace: string
@@ -175,21 +182,36 @@ function validateToolPath(
   }
 }
 
-// --------------------------------------------------
-// 3. Detect source-inspection tasks
-// --------------------------------------------------
-
 function requiresSourceInspection(message: string): boolean {
   return /\b(implementation|implement|comments?|documented|documentation|explain|function|method|class|logic|behavior|behaviour|how does|how .* work|inspect|complete source)\b/i.test(
     message
   );
 }
 
+/**
+ * Extracts a likely code identifier from a natural-language request.
+ *
+ * Examples:
+ * "Explain the implementation of getUsers function" -> getUsers
+ * "function getUsers" -> getUsers
+ * "Find getUsers" -> getUsers
+ */
 function extractSearchQuery(message: string): string | null {
   const patterns = [
+    // "getUsers function" or "getUsers method"
+    /\b([A-Za-z_$][\w$]*)\s+(?:function|method|class)\b/i,
+
+    // "function getUsers" or "function named getUsers"
     /\b(?:function|method|class)\s+(?:named\s+)?([A-Za-z_$][\w$]*)/i,
-    /\b(?:find|inspect|locate|explain)\s+(?:the\s+)?([A-Za-z_$][\w$]*)\b/i,
+
+    // Explicitly quoted identifiers
     /["'`]([A-Za-z_$][\w$]*)["'`]/,
+
+    // "find getUsers", "inspect getUsers", "locate getUsers"
+    /\b(?:find|inspect|locate)\s+(?:the\s+)?([A-Za-z_$][\w$]*)\b/i,
+
+    // "explain getUsers function"
+    /\bexplain\s+(?:the\s+)?([A-Za-z_$][\w$]*)\s+(?:function|method|class)\b/i,
   ];
 
   for (const pattern of patterns) {
@@ -208,16 +230,13 @@ function extractSearchQuery(message: string): string | null {
     }
   }
 
+  // Fallback: find camelCase or PascalCase identifiers.
   const identifiers = message.match(
     /\b[A-Za-z_$][\w$]*[A-Z][\w$]*\b/g
   );
 
   return identifiers?.[0] ?? null;
 }
-
-// --------------------------------------------------
-// 4. Find actual source declaration
-// --------------------------------------------------
 
 function findDefinitionPath(
   result: unknown,
@@ -276,9 +295,376 @@ function findDefinitionPath(
   return null;
 }
 
-// --------------------------------------------------
-// 5. Prepare tool results
-// --------------------------------------------------
+/**
+ * Detects JavaScript-style comments while ignoring ordinary
+ * quoted strings and template literal contents.
+ *
+ * This is a lightweight scanner, not a complete JavaScript parser.
+ */
+function detectJavaScriptComments(source: string): boolean {
+  let index = 0;
+
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let inTemplate = false;
+
+  while (index < source.length) {
+    const current = source[index];
+    const next = source[index + 1];
+
+    if (
+      current === "\\" &&
+      (inSingleQuote || inDoubleQuote || inTemplate)
+    ) {
+      index += 2;
+      continue;
+    }
+
+    if (inSingleQuote) {
+      if (current === "'") {
+        inSingleQuote = false;
+      }
+
+      index++;
+      continue;
+    }
+
+    if (inDoubleQuote) {
+      if (current === '"') {
+        inDoubleQuote = false;
+      }
+
+      index++;
+      continue;
+    }
+
+    if (inTemplate) {
+      if (current === "`") {
+        inTemplate = false;
+      }
+
+      index++;
+      continue;
+    }
+
+    if (current === "'") {
+      inSingleQuote = true;
+      index++;
+      continue;
+    }
+
+    if (current === '"') {
+      inDoubleQuote = true;
+      index++;
+      continue;
+    }
+
+    if (current === "`") {
+      inTemplate = true;
+      index++;
+      continue;
+    }
+
+    if (current === "/" && next === "/") {
+      return true;
+    }
+
+    if (current === "/" && next === "*") {
+      return true;
+    }
+
+    index++;
+  }
+
+  return false;
+}
+
+function getLineNumber(source: string, index: number): number {
+  return source.slice(0, index).split(/\r?\n/).length;
+}
+
+/**
+ * Finds the opening brace's matching closing brace.
+ * Ignores braces inside ordinary strings and comments.
+ */
+function findMatchingBrace(
+  source: string,
+  openingIndex: number
+): number | null {
+  let depth = 0;
+  let index = openingIndex;
+
+  let single = false;
+  let double = false;
+  let template = false;
+  let lineComment = false;
+  let blockComment = false;
+
+  while (index < source.length) {
+    const current = source[index];
+    const next = source[index + 1];
+
+    if (current === "\\" && (single || double || template)) {
+      index += 2;
+      continue;
+    }
+
+    if (lineComment) {
+      if (current === "\n") {
+        lineComment = false;
+      }
+
+      index++;
+      continue;
+    }
+
+    if (blockComment) {
+      if (current === "*" && next === "/") {
+        blockComment = false;
+        index += 2;
+        continue;
+      }
+
+      index++;
+      continue;
+    }
+
+    if (single) {
+      if (current === "'") {
+        single = false;
+      }
+
+      index++;
+      continue;
+    }
+
+    if (double) {
+      if (current === '"') {
+        double = false;
+      }
+
+      index++;
+      continue;
+    }
+
+    if (template) {
+      if (current === "`") {
+        template = false;
+      }
+
+      index++;
+      continue;
+    }
+
+    if (current === "/" && next === "/") {
+      lineComment = true;
+      index += 2;
+      continue;
+    }
+
+    if (current === "/" && next === "*") {
+      blockComment = true;
+      index += 2;
+      continue;
+    }
+
+    if (current === "'") {
+      single = true;
+      index++;
+      continue;
+    }
+
+    if (current === '"') {
+      double = true;
+      index++;
+      continue;
+    }
+
+    if (current === "`") {
+      template = true;
+      index++;
+      continue;
+    }
+
+    if (current === "{") {
+      depth++;
+    } else if (current === "}") {
+      depth--;
+
+      if (depth === 0) {
+        return index;
+      }
+    }
+
+    index++;
+  }
+
+  return null;
+}
+
+function inspectJavaScriptFunction(
+  source: string,
+  file: string,
+  functionName: string
+): FunctionEvidence | null {
+  const escapedName = functionName.replace(
+    /[.*+?^${}()|[\]\\]/g,
+    "\\$&"
+  );
+
+  const traditionalFunctionPattern = new RegExp(
+    `\\bfunction\\s+${escapedName}\\s*\\([^)]*\\)\\s*\\{`,
+    "m"
+  );
+
+  const match = traditionalFunctionPattern.exec(source);
+
+  if (!match || match.index === undefined) {
+    return null;
+  }
+
+  const openingBrace =
+    match.index + match[0].lastIndexOf("{");
+
+  const closingBrace = findMatchingBrace(
+    source,
+    openingBrace
+  );
+
+  if (closingBrace === null) {
+    return null;
+  }
+
+  const body = source.slice(
+    openingBrace + 1,
+    closingBrace
+  );
+
+  const returnMatch = /\breturn\s+([^;\n]+)\s*;?/.exec(body);
+
+  let returnLine: number | undefined;
+  let returnExpression: string | undefined;
+
+  if (returnMatch && returnMatch.index !== undefined) {
+    returnLine = getLineNumber(
+      source,
+      openingBrace + 1 + returnMatch.index
+    );
+
+    returnExpression = returnMatch[1].trim();
+  }
+
+  const declarationLine = getLineNumber(
+    source,
+    match.index
+  );
+
+  const escapedExportName = escapedName;
+
+  const exportPattern = new RegExp(
+    [
+      `module\\.exports\\s*=\\s*\\{[^}]*\\b${escapedExportName}\\b`,
+      `exports\\.${escapedExportName}\\s*=`,
+      `module\\.exports\\.${escapedExportName}\\s*=`,
+    ].join("|"),
+    "m"
+  );
+
+  const exported = exportPattern.test(source);
+
+  let relatedDeclaration:
+    FunctionEvidence["relatedDeclaration"];
+
+  if (returnExpression) {
+    const returnedIdentifier = returnExpression.match(
+      /^[A-Za-z_$][\w$]*$/
+    )?.[0];
+
+    if (returnedIdentifier) {
+      const declarationPattern = new RegExp(
+        `\\b(?:const|let|var)\\s+${returnedIdentifier}\\s*=`,
+        "m"
+      );
+
+      const declarationMatch = declarationPattern.exec(source);
+
+      if (
+        declarationMatch &&
+        declarationMatch.index !== undefined
+      ) {
+        relatedDeclaration = {
+          name: returnedIdentifier,
+          line: getLineNumber(
+            source,
+            declarationMatch.index
+          ),
+        };
+      }
+    }
+  }
+
+  return {
+    name: functionName,
+    file,
+    declarationLine,
+    returnLine,
+    returnExpression,
+    bodyFound: true,
+    commentsPresent: detectJavaScriptComments(source),
+    exported,
+    relatedDeclaration,
+  };
+}
+
+function buildVerifiedSourceAnswer(
+  evidence: FunctionEvidence
+): string {
+  const lines: string[] = [];
+
+  lines.push(
+    `Found the function \`${evidence.name}\` in \`${evidence.file}\` at line ${evidence.declarationLine}.`
+  );
+
+  if (evidence.bodyFound) {
+    if (evidence.returnExpression && evidence.returnLine) {
+      lines.push(
+        `Its return statement is on line ${evidence.returnLine} and returns \`${evidence.returnExpression}\`.`
+      );
+    } else {
+      lines.push(
+        "The function body was located, but no simple return statement was identified."
+      );
+    }
+  }
+
+  if (evidence.relatedDeclaration) {
+    lines.push(
+      `The returned identifier \`${evidence.relatedDeclaration.name}\` is declared at line ${evidence.relatedDeclaration.line}.`
+    );
+  }
+
+  if (evidence.exported) {
+    lines.push(
+      "The function is exported from this file."
+    );
+  } else {
+    lines.push(
+      "No supported export statement for this function was detected in the inspected file."
+    );
+  }
+
+  if (evidence.commentsPresent) {
+    lines.push(
+      "JavaScript-style comments were detected in the inspected file."
+    );
+  } else {
+    lines.push(
+      "No JavaScript-style comments were detected in the inspected file."
+    );
+  }
+
+  return lines.join(" ");
+}
 
 function prepareToolResult(
   tool: string,
@@ -338,16 +724,6 @@ function serializeObservation(result: unknown): string {
   }
 }
 
-// --------------------------------------------------
-// 6. Final answer validation
-// --------------------------------------------------
-
-// Unwrap nested JSON answers.
-// Example:
-// {"action":"final","answer":"{\"action\":\"final\",\"answer\":\"Done\"}"}
-// becomes:
-// Done
-
 function unwrapAnswer(content: string): string {
   let answer = content.trim();
 
@@ -382,7 +758,6 @@ function unwrapAnswer(content: string): string {
   return answer;
 }
 
-// Remove repeated sentences and limit excessively long responses.
 function validateFinalAnswer(content: string): string {
   let answer = unwrapAnswer(content);
 
@@ -421,10 +796,6 @@ function validateFinalAnswer(content: string): string {
   return answer || "The agent could not generate a final answer.";
 }
 
-// --------------------------------------------------
-// 7. Build evidence-based synthesis prompt
-// --------------------------------------------------
-
 function buildSynthesisMessages(
   message: string,
   workspace: string,
@@ -443,26 +814,21 @@ function buildSynthesisMessages(
     {
       role: "system",
       content: `
-You are CodePilot, an evidence-grounded software engineering assistant.
+You are CodePilot, a software engineering assistant.
 
-You are now in FINAL SYNTHESIS MODE.
+You are in FINAL SYNTHESIS MODE.
 
-IMPORTANT:
+Rules:
 - Do not call tools.
-- Do not return tool actions.
-- Do not request more information.
-- Use only the supplied developer task and observations.
-- Do not invent code, comments, tests, documentation, or functionality.
-- Do not repeat sentences.
-- Do not generate long repetitive explanations.
-- If source content does not show comments, do not claim comments exist.
-- A console.log call is not automatically a test.
+- Use only the supplied observations.
+- Do not invent code, comments, tests, or functionality.
+- Do not claim that files were modified or tests executed.
 - Distinguish facts from inferences.
-- If evidence is incomplete, clearly state the limitation.
+- If evidence is incomplete, state the limitation.
+- Avoid repetition.
 
-Return a concise answer in plain text.
-Do not return JSON.
-Do not use Markdown code fences.
+Return a concise plain-text answer.
+Do not return JSON or Markdown code fences.
 Aim for fewer than 200 words.
 `,
     },
@@ -483,10 +849,6 @@ Write the final answer using only this evidence.
     },
   ];
 }
-
-// --------------------------------------------------
-// 8. Execute one tool safely
-// --------------------------------------------------
 
 async function runTool(
   tool: string,
@@ -519,10 +881,6 @@ async function runTool(
   }
 }
 
-// --------------------------------------------------
-// 9. Agent API
-// --------------------------------------------------
-
 router.post("/", async (req, res) => {
   try {
     const validation = requestSchema.safeParse(req.body);
@@ -537,8 +895,8 @@ router.post("/", async (req, res) => {
 
     const { message, workspace } = validation.data;
 
-    // Validate workspace.
-    const safeWorkspace = await resolveWorkspacePath(workspace);
+    // Confirm that the workspace is resolvable before using tools.
+    await resolveWorkspacePath(workspace);
 
     const inspectionRequired = requiresSourceInspection(message);
 
@@ -546,17 +904,12 @@ router.post("/", async (req, res) => {
     const toolsUsed: string[] = [];
 
     let finalAnswer = "";
-    let model = "unknown";
-
-    // --------------------------------------------------
-    // MODE A: Mandatory source inspection
-    // Exactly one search + one read + one synthesis.
-    // --------------------------------------------------
+    let model = "deterministic-source-inspector";
 
     if (inspectionRequired) {
-      const query = extractSearchQuery(message) ?? message.slice(0, 200);
+      const query =
+        extractSearchQuery(message) ?? message.slice(0, 200);
 
-      // Step 1: Force search_code.
       const searchObservation = await runTool(
         "search_code",
         {
@@ -573,9 +926,6 @@ router.post("/", async (req, res) => {
         toolsUsed.push("search_code");
       }
 
-      console.log("CodePilot: search_code", query);
-
-      // Step 2: Find declaration.
       const definitionPath = searchObservation.error
         ? null
         : findDefinitionPath(
@@ -583,11 +933,10 @@ router.post("/", async (req, res) => {
             query
           );
 
-      if (definitionPath === null) {
+      if (!definitionPath) {
         finalAnswer =
-          "I searched the selected workspace but could not identify the source declaration for the requested symbol. Its implementation has not been verified.";
+          "I searched the selected workspace but could not identify the requested source declaration. Its implementation has not been verified.";
       } else {
-        // Step 3: Force read_file using the actual discovered path.
         const readObservation = await runTool(
           "read_file",
           {
@@ -598,50 +947,52 @@ router.post("/", async (req, res) => {
 
         observations.push(readObservation);
 
-        if (!readObservation.error) {
+        if (readObservation.error) {
+          finalAnswer =
+            "I found the source declaration, but could not read the file. The implementation has not been verified.";
+        } else {
           toolsUsed.push("read_file");
 
           const readResult = readObservation.result as {
+            path?: string;
             content?: string;
             characters?: number;
           };
 
           if (
-            typeof readResult.content === "string" &&
-            typeof readResult.characters === "number" &&
-            readResult.characters > readResult.content.length
+            typeof readResult.content !== "string" ||
+            (
+              typeof readResult.characters === "number" &&
+              readResult.characters > readResult.content.length
+            )
           ) {
             finalAnswer =
-              "The source file was read, but its content was truncated. I cannot verify the complete implementation.";
+              "The source file was missing or truncated. I cannot verify the complete implementation.";
           } else {
-            // Step 4: One final LLM call. No tools allowed.
-            const synthesisMessages = buildSynthesisMessages(
-              message,
-              workspace,
-              observations
-            );
+            const identifier = query.match(
+              /[A-Za-z_$][\w$]*/g
+            )?.at(-1);
 
-            const finalResult = await llm.chat(synthesisMessages);
+            const evidence = identifier
+              ? inspectJavaScriptFunction(
+                  readResult.content,
+                  readResult.path ?? definitionPath,
+                  identifier
+                )
+              : null;
 
-            model = finalResult.model;
-
-            finalAnswer = validateFinalAnswer(
-              finalResult.content
-            );
+            if (!evidence) {
+              finalAnswer =
+                "I located and read the source file, but the requested symbol was not a traditional named JavaScript function that this inspector can currently analyze. No implementation details have been inferred.";
+            } else {
+              // The final answer uses verified source facts.
+              // The LLM cannot add unsupported claims.
+              finalAnswer = buildVerifiedSourceAnswer(evidence);
+            }
           }
-        } else {
-          finalAnswer =
-            "I found the source declaration, but the file could not be read. The implementation has not been verified.";
         }
       }
-    }
-
-    // --------------------------------------------------
-    // MODE B: General agent tasks
-    // Keep the bounded model-driven tool loop.
-    // --------------------------------------------------
-
-    else {
+    } else {
       const systemPrompt = `
 You are CodePilot, a software engineering agent.
 
@@ -716,7 +1067,6 @@ ${workspace}
           input: action.input,
         });
 
-        // Prevent identical repeated tool calls.
         if (executedActions.has(actionKey)) {
           conversation.push({
             role: "user",
@@ -767,8 +1117,6 @@ Use this evidence to decide your next action.
         });
       }
 
-      // If the model did not produce a final answer,
-      // request one synthesis without any further tools.
       if (!finalAnswer) {
         const synthesisMessages = buildSynthesisMessages(
           message,
@@ -786,10 +1134,6 @@ Use this evidence to decide your next action.
       }
     }
 
-    // --------------------------------------------------
-    // 10. Return execution report
-    // --------------------------------------------------
-
     return res.json({
       success: true,
       data: {
@@ -799,7 +1143,6 @@ Use this evidence to decide your next action.
         toolsUsed,
         toolCalls: observations.length,
         maxToolCalls: MAX_TOOL_CALLS,
-
         observations: observations.map((item) => ({
           tool: item.tool,
           input: item.input,
