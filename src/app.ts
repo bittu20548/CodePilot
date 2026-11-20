@@ -1,6 +1,7 @@
 
 import express from "express";
 import cors from "cors";
+
 import aiRoutes from "./routes/ai.routes";
 import toolsRoutes from "./routes/tools.routes";
 import agentRoutes from "./routes/agent.routes";
@@ -11,10 +12,12 @@ const app = express();
 // Middleware
 app.use(cors());
 app.use(express.json());
-app.use("/api/v1/tools", toolsRoutes);
-app.use("/api/v1/ai/agent", agentRoutes);
-app.use("/api/v1/repository", repositoryRoutes);
 
+// API routes
+app.use("/api/v1/tools", toolsRoutes);
+app.use("/api/v1/agent", agentRoutes);
+app.use("/api/v1/repository", repositoryRoutes);
+app.use("/api/v1/ai", aiRoutes);
 
 // Health check
 app.get("/api/v1/health", (_req, res) => {
@@ -23,8 +26,5 @@ app.get("/api/v1/health", (_req, res) => {
     message: "CodePilot API is running",
   });
 });
-
-// AI routes
-app.use("/api/v1/ai", aiRoutes);
 
 export default app;
