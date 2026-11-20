@@ -66,12 +66,10 @@ export class PostgresVectorStore {
   ): Promise<IndexFileResult> {
     const rootPath = this.getRootPath(workspace);
 
-    // 1. Generate SHA-256 hash of complete file.
     const contentHash = createHash("sha256")
       .update(fileContent)
       .digest("hex");
 
-    // 2. Create or find repository.
     const repository = await prisma.repository.upsert({
       where: {
         name_rootPath: {
@@ -86,7 +84,6 @@ export class PostgresVectorStore {
       update: {},
     });
 
-    // 3. Check whether the file has changed.
     const existingFile = await prisma.codeFile.findUnique({
       where: {
         repositoryId_path: {
@@ -110,7 +107,6 @@ export class PostgresVectorStore {
       };
     }
 
-    // 4. Generate embeddings before database updates.
     const embeddedChunks: EmbeddedChunk[] = [];
 
     for (const chunk of chunks) {
@@ -124,7 +120,6 @@ export class PostgresVectorStore {
       });
     }
 
-    // 5. Persist file, chunks and vectors transactionally.
     const result = await prisma.$transaction(async (tx) => {
       const file = await tx.codeFile.upsert({
         where: {
@@ -184,7 +179,6 @@ export class PostgresVectorStore {
         `;
       }
 
-      // Remove chunks that no longer exist.
       await tx.codeChunk.deleteMany({
         where: {
           fileId: file.id,
@@ -206,6 +200,71 @@ export class PostgresVectorStore {
     };
   }
 
+  // Remove database records for files no longer present
+  // in the successfully scanned repository.
+  async removeDeletedFiles(
+    workspace: string,
+    currentFilePaths: string[]
+  ): Promise<number> {
+    if (!workspace.trim()) {
+      throw new Error("Workspace cannot be empty");
+    }
+
+    // Never allow an empty list to delete every indexed file.
+    if (currentFilePaths.length === 0) {
+      throw new Error(
+        "Cannot clean up repository using an empty file list"
+      );
+    }
+
+    const normalizedPaths = [
+      ...new Set(
+        currentFilePaths.map((filePath) => {
+          const normalized = path.normalize(filePath);
+
+          if (
+            !filePath.trim() ||
+            path.isAbsolute(filePath) ||
+            normalized === ".." ||
+            normalized.startsWith(`..${path.sep}`)
+          ) {
+            throw new Error(
+              `Invalid repository file path: ${filePath}`
+            );
+          }
+
+          return normalized;
+        })
+      ),
+    ];
+
+    const rootPath = this.getRootPath(workspace);
+
+    const repository = await prisma.repository.findUnique({
+      where: {
+        name_rootPath: {
+          name: workspace,
+          rootPath,
+        },
+      },
+    });
+
+    if (!repository) {
+      return 0;
+    }
+
+    const result = await prisma.codeFile.deleteMany({
+      where: {
+        repositoryId: repository.id,
+        path: {
+          notIn: normalizedPaths,
+        },
+      },
+    });
+
+    return result.count;
+  }
+
   async search(
     query: string,
     workspace: string,
@@ -223,7 +282,6 @@ export class PostgresVectorStore {
       throw new Error("topK must be between 1 and 100");
     }
 
-    // 1. Generate query embedding.
     const queryEmbedding =
       await this.embeddingProvider.embed(query);
 
@@ -232,7 +290,6 @@ export class PostgresVectorStore {
 
     const rootPath = this.getRootPath(workspace);
 
-    // 2. Search only the requested repository.
     const results =
       await prisma.$queryRaw<PostgresSearchResult[]>`
         SELECT
