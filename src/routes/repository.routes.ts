@@ -80,21 +80,32 @@ router.post("/ask", async (req, res) => {
     }) as RepositoryAnalysis;
 
     const files =
-      analysis.analysis?.structure?.data?.files ?? [];
+      analysis.analysis?.structure?.data?.files;
+
+    if (!Array.isArray(files)) {
+      return res.status(500).json({
+        success: false,
+        message: "Repository scan did not return a valid file list",
+        workspace,
+      });
+    }
 
     const repositoryContext =
       analysis.repositoryContext ??
       "Repository analysis context is unavailable.";
 
-    if (files.length === 0) {
-      return res.status(404).json({
-        success: false,
-        message: "No repository files found",
-        workspace,
-      });
-    }
+    // 3. Select supported source files.
+    const sourceFiles = [
+      ...new Set(
+        files.filter((file) =>
+          ALLOWED_EXTENSIONS.has(
+            path.extname(file).toLowerCase()
+          )
+        )
+      ),
+    ];
 
-    // 3. Track indexing results.
+    // 4. Track indexing results.
     const indexedFiles: string[] = [];
     const skippedFiles: string[] = [];
 
@@ -105,14 +116,8 @@ router.post("/ask", async (req, res) => {
 
     let totalChunks = 0;
 
-    // 4. Index source files.
-    for (const file of files) {
-      const extension = path.extname(file).toLowerCase();
-
-      if (!ALLOWED_EXTENSIONS.has(extension)) {
-        continue;
-      }
-
+    // 5. Index source files.
+    for (const file of sourceFiles) {
       try {
         const content = await readWorkspaceFile(
           `${workspace}/${file}`
@@ -149,26 +154,59 @@ router.post("/ask", async (req, res) => {
       }
     }
 
-    // 5. Check whether indexing produced usable results.
+    // 6. Determine whether cleanup is safe.
     const processedFiles =
       indexedFiles.length + skippedFiles.length;
 
+    const indexingComplete =
+      failedFiles.length === 0 &&
+      processedFiles === sourceFiles.length;
+
+    let deletedFiles = 0;
+
+    let cleanupStatus:
+      | "completed"
+      | "skipped-indexing-failed"
+      | "skipped-no-source-files" = "skipped-no-source-files";
+
+    // Never clean up after a partial indexing run.
+    if (sourceFiles.length > 0 && !indexingComplete) {
+      cleanupStatus = "skipped-indexing-failed";
+    }
+
+    // Remove stale records only after all source files succeed.
+    if (sourceFiles.length > 0 && indexingComplete) {
+      deletedFiles = await vectorStore.removeDeletedFiles(
+        workspace,
+        sourceFiles
+      );
+
+      cleanupStatus = "completed";
+    }
+
+    // 7. Check whether indexing produced usable results.
     if (processedFiles === 0) {
       return res.status(500).json({
         success: false,
         message: "No source files could be indexed",
+        workspace,
+        filesDiscovered: sourceFiles.length,
         failedFiles,
+        cleanup: {
+          status: cleanupStatus,
+          deletedFiles,
+        },
       });
     }
 
-    // 6. Retrieve relevant chunks from PostgreSQL.
+    // 8. Retrieve relevant chunks from PostgreSQL.
     const searchResults = await vectorStore.search(
       message,
       workspace,
       5
     );
 
-    // 7. Build source-code context.
+    // 9. Build source-code context.
     const relevantCode = searchResults
       .map((item, index) => `
 SOURCE ${index + 1}
@@ -180,7 +218,7 @@ ${item.content}
 `)
       .join("\n");
 
-    // 8. Prepare LLM messages.
+    // 10. Prepare LLM messages.
     const systemPrompt = `
 You are CodePilot, an AI software engineering assistant.
 
@@ -226,12 +264,12 @@ Answer using the available evidence.
       },
     ];
 
-    // 9. Generate answer using local LLM.
+    // 11. Generate answer using local LLM.
     const llmResult = await ollamaProvider.chat(messages);
 
     const answer = extractAnswer(llmResult.content);
 
-    // 10. Return final response.
+    // 12. Return final response.
     return res.status(200).json({
       success: true,
       answer,
@@ -242,15 +280,22 @@ Answer using the available evidence.
       retrieval: {
         method: "postgres-pgvector",
 
-        indexingStatus:
-          failedFiles.length > 0 ? "partial" : "completed",
+        indexingStatus: indexingComplete
+          ? "completed"
+          : "partial",
 
+        filesDiscovered: sourceFiles.length,
         filesIndexed: indexedFiles.length,
         filesSkipped: skippedFiles.length,
         filesProcessed: processedFiles,
 
         chunksIndexed: totalChunks,
         relevantChunks: searchResults.length,
+
+        cleanup: {
+          status: cleanupStatus,
+          deletedFiles,
+        },
 
         filesIncluded: [
           ...new Set(
