@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { buildDependencyGraph } from "../analysis/dependency-graph";
 import { analyzeImpact } from "../analysis/impact-analyzer";
-
+import { resolveWorkspacePath } from "../security/workspace";
 import { projectAnalyzerTool } from "./project-analyzer.tool";
 import { dependencyAnalyzerTool } from "./dependency-analyzer.tool";
 import { entryPointAnalyzerTool } from "./entry-point-analyzer.tool";
@@ -312,6 +312,29 @@ export const repositoryAnalyzerTool = {
       path: projectPath,
       targetFile = "user.js",
     } = schema.parse(input);
+    // Reject absolute paths before combining them with the project path.
+if (
+  targetFile.startsWith("/") ||
+  targetFile.startsWith("\\") ||
+  /^[A-Za-z]:[\\/]/.test(targetFile)
+) {
+  throw new Error("Invalid target file path");
+}
+
+// Validate the target path using the existing workspace security utility.
+// ENOENT is allowed so that unknown files can still return exists: false.
+try {
+  await resolveWorkspacePath(`${projectPath}/${targetFile}`);
+} catch (error) {
+  const errorCode =
+    typeof error === "object" && error !== null && "code" in error
+      ? error.code
+      : undefined;
+
+  if (errorCode !== "ENOENT") {
+    throw error;
+  }
+}
 
     const [
       structureResult,
