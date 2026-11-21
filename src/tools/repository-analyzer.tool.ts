@@ -1,9 +1,10 @@
 
 import { z } from "zod";
-
+import { buildDependencyGraph } from "../analysis/dependency-graph";
 import { projectAnalyzerTool } from "./project-analyzer.tool";
 import { dependencyAnalyzerTool } from "./dependency-analyzer.tool";
 import { entryPointAnalyzerTool } from "./entry-point-analyzer.tool";
+
 import { importExportAnalyzerTool } from "./import-export-analyzer.tool";
 
 const schema = z.object({
@@ -301,6 +302,13 @@ export const repositoryAnalyzerTool = {
     const dependencies = dependencyResult.data;
     const entryPoints = entryPointResult.data;
     const imports = importExportResult.data;
+    const dependencyGraph =
+  imports?.relationships && imports?.fileExports
+    ? buildDependencyGraph({
+        relationships: imports.relationships,
+        fileExports: imports.fileExports,
+      })
+    : null;
 
     const repositoryContext = buildRepositoryContext(
       structure,
@@ -335,9 +343,12 @@ export const repositoryAnalyzerTool = {
           imports?.summary?.totalRelationships ?? 0,
       },
 
-      analysis: results,
+      analysis: {
+  ...results,
+  dependencyGraph,
+},
 
-      repositoryContext,
+repositoryContext,
     };
   },
 };
