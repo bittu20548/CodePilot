@@ -1,15 +1,16 @@
 
 import { z } from "zod";
 import { buildDependencyGraph } from "../analysis/dependency-graph";
+import { analyzeImpact } from "../analysis/impact-analyzer";
+
 import { projectAnalyzerTool } from "./project-analyzer.tool";
 import { dependencyAnalyzerTool } from "./dependency-analyzer.tool";
 import { entryPointAnalyzerTool } from "./entry-point-analyzer.tool";
-import { analyzeImpact } from "../analysis/impact-analyzer";
-
 import { importExportAnalyzerTool } from "./import-export-analyzer.tool";
 
 const schema = z.object({
   path: z.string().min(1).max(500),
+  targetFile: z.string().min(1).max(500).optional(),
 });
 
 type Data = Record<string, any>;
@@ -61,7 +62,9 @@ function buildRepositoryContext(
   structure: Data | undefined,
   dependencies: Data | undefined,
   entryPoints: Data | undefined,
-  imports: Data | undefined
+  imports: Data | undefined,
+  dependencyGraph: Data | null,
+  impactAnalysis: Data | null
 ): string {
   const lines: string[] = [];
 
@@ -104,18 +107,14 @@ function buildRepositoryContext(
   lines.push("");
   lines.push("Root files:");
 
-  const rootFiles = getArray(structure, "rootFiles");
-
-  for (const file of rootFiles) {
+  for (const file of getArray(structure, "rootFiles")) {
     lines.push(`- ${file}`);
   }
 
   lines.push("");
   lines.push("Important configuration files:");
 
-  const configFiles = getArray(structure, "configFiles");
-
-  for (const file of configFiles) {
+  for (const file of getArray(structure, "configFiles")) {
     lines.push(`- ${file}`);
   }
 
@@ -212,9 +211,7 @@ function buildRepositoryContext(
     `Unresolved imports: ${importSummary.unresolvedImports ?? 0}`
   );
 
-  const relationships = getArray(imports, "relationships");
-
-  for (const relationship of relationships) {
+  for (const relationship of getArray(imports, "relationships")) {
     lines.push(
       `- ${relationship.from} -> ${relationship.to ?? "Unresolved"}`
     );
@@ -227,14 +224,57 @@ function buildRepositoryContext(
   lines.push("");
   lines.push("## File Exports");
 
-  const fileExports = getArray(imports, "fileExports");
-
-  for (const item of fileExports) {
+  for (const item of getArray(imports, "fileExports")) {
     if (item.exports?.length > 0) {
       lines.push(
         `- ${item.file}: ${item.exports.join(", ")}`
       );
     }
+  }
+
+  lines.push("");
+  lines.push("## Dependency Graph");
+
+  if (dependencyGraph) {
+    lines.push(
+      `Total nodes: ${dependencyGraph.summary.totalNodes}`
+    );
+    lines.push(
+      `Total edges: ${dependencyGraph.summary.totalEdges}`
+    );
+    lines.push(
+      `Isolated files: ${dependencyGraph.summary.isolatedFiles}`
+    );
+
+    for (const node of dependencyGraph.nodes) {
+      lines.push(
+        `- ${node.file}: dependencies [${node.dependencies.join(", ")}], dependents [${node.dependents.join(", ")}]`
+      );
+    }
+  } else {
+    lines.push("Dependency graph could not be generated.");
+  }
+
+  lines.push("");
+  lines.push("## Impact Analysis");
+
+  if (impactAnalysis) {
+    lines.push(`Target file: ${impactAnalysis.targetFile}`);
+    lines.push(`File exists: ${impactAnalysis.exists}`);
+
+    lines.push(
+      `Direct dependents: ${impactAnalysis.directDependents.join(", ") || "None"}`
+    );
+
+    lines.push(
+      `Indirect dependents: ${impactAnalysis.indirectDependents.join(", ") || "None"}`
+    );
+
+    lines.push(
+      `Total affected files: ${impactAnalysis.summary.totalAffected}`
+    );
+  } else {
+    lines.push("Impact analysis could not be generated.");
   }
 
   lines.push("");
@@ -263,12 +303,15 @@ export const repositoryAnalyzerTool = {
   name: "analyze_repository",
 
   description:
-    "Analyze an entire repository by combining project structure, dependencies, entry points, imports and exports into unified repository context.",
+    "Analyze an entire repository by combining project structure, dependencies, entry points, imports, exports, dependency graphs and file impact analysis.",
 
   schema,
 
   async execute(input: unknown) {
-    const { path: projectPath } = schema.parse(input);
+    const {
+      path: projectPath,
+      targetFile = "user.js",
+    } = schema.parse(input);
 
     const [
       structureResult,
@@ -303,22 +346,26 @@ export const repositoryAnalyzerTool = {
     const dependencies = dependencyResult.data;
     const entryPoints = entryPointResult.data;
     const imports = importExportResult.data;
+
     const dependencyGraph =
-  imports?.relationships && imports?.fileExports
-    ? buildDependencyGraph({
-        relationships: imports.relationships,
-        fileExports: imports.fileExports,
-      })
-    : null;
+      imports?.relationships && imports?.fileExports
+        ? buildDependencyGraph({
+            relationships: imports.relationships,
+            fileExports: imports.fileExports,
+          })
+        : null;
+
     const impactAnalysis = dependencyGraph
-  ? analyzeImpact(dependencyGraph, "user.js")
-  : null;
+      ? analyzeImpact(dependencyGraph, targetFile)
+      : null;
 
     const repositoryContext = buildRepositoryContext(
       structure,
       dependencies,
       entryPoints,
-      imports
+      imports,
+      dependencyGraph,
+      impactAnalysis
     );
 
     return {
@@ -348,11 +395,12 @@ export const repositoryAnalyzerTool = {
       },
 
       analysis: {
-  ...results,
-  dependencyGraph,
-  impactAnalysis,
+        ...results,
+        dependencyGraph,
+        impactAnalysis,
       },
-repositoryContext,
+
+      repositoryContext,
     };
   },
 };
