@@ -4,6 +4,7 @@ import { buildDependencyGraph } from "../analysis/dependency-graph";
 import { projectAnalyzerTool } from "./project-analyzer.tool";
 import { dependencyAnalyzerTool } from "./dependency-analyzer.tool";
 import { entryPointAnalyzerTool } from "./entry-point-analyzer.tool";
+import { analyzeImpact } from "../analysis/impact-analyzer";
 
 import { importExportAnalyzerTool } from "./import-export-analyzer.tool";
 
@@ -309,6 +310,9 @@ export const repositoryAnalyzerTool = {
         fileExports: imports.fileExports,
       })
     : null;
+    const impactAnalysis = dependencyGraph
+  ? analyzeImpact(dependencyGraph, "user.js")
+  : null;
 
     const repositoryContext = buildRepositoryContext(
       structure,
@@ -346,8 +350,8 @@ export const repositoryAnalyzerTool = {
       analysis: {
   ...results,
   dependencyGraph,
-},
-
+  impactAnalysis,
+      },
 repositoryContext,
     };
   },
