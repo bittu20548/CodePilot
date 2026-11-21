@@ -78,10 +78,83 @@ export function extractExportSymbols(
     return [];
   }
 
+  function getPropertyName(
+    name: ts.PropertyName
+  ): string | null {
+    if (
+      ts.isIdentifier(name) ||
+      ts.isStringLiteral(name) ||
+      ts.isNumericLiteral(name)
+    ) {
+      return name.text;
+    }
+
+    return null;
+  }
+
+  function getModuleExportsObject(
+    expression: ts.Expression
+  ): boolean {
+    return (
+      ts.isPropertyAccessExpression(expression) &&
+      ts.isIdentifier(expression.expression) &&
+      expression.expression.text === "module" &&
+      expression.name.text === "exports"
+    );
+  }
+
+  function extractCommonJSObject(
+    object: ts.ObjectLiteralExpression
+  ): void {
+    for (const property of object.properties) {
+      // module.exports = { getUsers }
+      if (ts.isShorthandPropertyAssignment(property)) {
+        add(
+          property.name.text,
+          property.name.text,
+          null,
+          "commonjs"
+        );
+        continue;
+      }
+
+      // module.exports = { getUsers: fetchUsers }
+      if (ts.isPropertyAssignment(property)) {
+        const exportedName = getPropertyName(property.name);
+
+        if (!exportedName) continue;
+
+        const localName = ts.isIdentifier(property.initializer)
+          ? property.initializer.text
+          : null;
+
+        add(
+          exportedName,
+          localName,
+          null,
+          "commonjs"
+        );
+      }
+
+      // Method-style object property:
+      // module.exports = { getUsers() {} }
+      if (ts.isMethodDeclaration(property)) {
+        const exportedName = getPropertyName(property.name);
+
+        if (!exportedName) continue;
+
+        add(
+          exportedName,
+          exportedName,
+          null,
+          "commonjs"
+        );
+      }
+    }
+  }
+
   function visit(node: ts.Node): void {
-    // Direct declarations:
-    // export function getUsers() {}
-    // export const users = [];
+    // ES module exported declarations
     if (ts.isStatement(node) && ts.canHaveModifiers(node)) {
       const modifiers = ts.getModifiers(node) ?? [];
 
@@ -111,10 +184,7 @@ export function extractExportSymbols(
       }
     }
 
-    // Named exports and re-exports:
-    // export { getUsers as fetchUsers }
-    // export { getUsers as fetchUsers } from "./user"
-    // export * from "./user"
+    // ES module named exports and re-exports
     if (ts.isExportDeclaration(node)) {
       const moduleSpecifier =
         node.moduleSpecifier &&
@@ -170,8 +240,7 @@ export function extractExportSymbols(
       }
     }
 
-    // export default expression
-    // export = expression
+    // ES module export assignment
     if (ts.isExportAssignment(node)) {
       add(
         node.isExportEquals ? "export=" : "default",
@@ -181,6 +250,53 @@ export function extractExportSymbols(
         null,
         node.isExportEquals ? "commonjs" : "default"
       );
+    }
+
+    // CommonJS assignments
+    if (ts.isBinaryExpression(node)) {
+      const left = node.left;
+      const right = node.right;
+
+      if (
+        node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      ) {
+        // module.exports = { getAllUsers }
+        if (getModuleExportsObject(left)) {
+          if (ts.isObjectLiteralExpression(right)) {
+            extractCommonJSObject(right);
+          } else if (ts.isIdentifier(right)) {
+            add(
+              "default",
+              right.text,
+              null,
+              "commonjs"
+            );
+          }
+        }
+
+        // exports.getUsers = getUsers
+        // module.exports.getUsers = getUsers
+        if (ts.isPropertyAccessExpression(left)) {
+          const exportedName = left.name.text;
+
+          const isExportsAssignment =
+            ts.isIdentifier(left.expression) &&
+            left.expression.text === "exports";
+
+          const isModuleExportsProperty =
+            ts.isPropertyAccessExpression(left.expression) &&
+            getModuleExportsObject(left.expression);
+
+          if (isExportsAssignment || isModuleExportsProperty) {
+            add(
+              exportedName,
+              ts.isIdentifier(right) ? right.text : null,
+              null,
+              "commonjs"
+            );
+          }
+        }
+      }
     }
 
     ts.forEachChild(node, visit);

@@ -15,6 +15,7 @@ export function extractImportBindings(
   const bindings: ImportBinding[] = [];
 
   function visit(node: ts.Node): void {
+    // ES module imports
     if (
       ts.isImportDeclaration(node) &&
       ts.isStringLiteral(node.moduleSpecifier)
@@ -22,13 +23,8 @@ export function extractImportBindings(
       const moduleSpecifier = node.moduleSpecifier.text;
       const importClause = node.importClause;
 
-      if (!importClause) {
-        // Side-effect import: import "./setup"
-        return;
-      }
+      if (!importClause) return;
 
-      // Default import:
-      // import User from "./user"
       if (importClause.name) {
         bindings.push({
           moduleSpecifier,
@@ -42,8 +38,6 @@ export function extractImportBindings(
       const namedBindings = importClause.namedBindings;
 
       if (namedBindings) {
-        // Namespace import:
-        // import * as Users from "./user"
         if (ts.isNamespaceImport(namedBindings)) {
           bindings.push({
             moduleSpecifier,
@@ -54,9 +48,6 @@ export function extractImportBindings(
           });
         }
 
-        // Named imports:
-        // import { getAllUsers } from "./user"
-        // import { getAllUsers as fetchUsers } from "./user"
         if (ts.isNamedImports(namedBindings)) {
           for (const element of namedBindings.elements) {
             bindings.push({
@@ -69,6 +60,60 @@ export function extractImportBindings(
                 importClause.isTypeOnly || element.isTypeOnly,
             });
           }
+        }
+      }
+    }
+
+    // CommonJS imports:
+    // const { getUsers } = require("./user");
+    // const { getUsers: fetchUsers } = require("./user");
+    // const user = require("./user");
+    if (ts.isVariableDeclaration(node)) {
+      const initializer = node.initializer;
+
+      if (
+        initializer &&
+        ts.isCallExpression(initializer) &&
+        ts.isIdentifier(initializer.expression) &&
+        initializer.expression.text === "require" &&
+        initializer.arguments.length === 1 &&
+        ts.isStringLiteral(initializer.arguments[0])
+      ) {
+        const moduleSpecifier =
+          initializer.arguments[0].text;
+
+        if (ts.isObjectBindingPattern(node.name)) {
+          for (const element of node.name.elements) {
+            if (element.dotDotDotToken) continue;
+
+            const importedName =
+              element.propertyName &&
+              ts.isIdentifier(element.propertyName)
+                ? element.propertyName.text
+                : ts.isIdentifier(element.name)
+                  ? element.name.text
+                  : null;
+
+            if (!importedName || !ts.isIdentifier(element.name)) {
+              continue;
+            }
+
+            bindings.push({
+              moduleSpecifier,
+              importedName,
+              localName: element.name.text,
+              kind: "named",
+              isTypeOnly: false,
+            });
+          }
+        } else if (ts.isIdentifier(node.name)) {
+          bindings.push({
+            moduleSpecifier,
+            importedName: "*",
+            localName: node.name.text,
+            kind: "namespace",
+            isTypeOnly: false,
+          });
         }
       }
     }

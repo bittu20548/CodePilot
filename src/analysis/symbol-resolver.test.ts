@@ -57,6 +57,7 @@ function runTest(
   const result = results[0];
 
   const passed =
+    result !== undefined &&
     result.status === expected.status &&
     (expected.originalFile === undefined ||
       result.originalFile === expected.originalFile) &&
@@ -68,15 +69,8 @@ function runTest(
   );
 
   if (!passed) {
-    console.log(
-      "Expected:",
-      expected
-    );
-
-    console.log(
-      "Received:",
-      result
-    );
+    console.log("Expected:", expected);
+    console.log("Received:", result);
   }
 
   return passed;
@@ -159,6 +153,42 @@ const tests = [
     {
       "user.ts": `
         export function getUsers() {}
+      `,
+    },
+    {
+      status: "missing-export",
+    }
+  ),
+
+  runTest(
+    "CommonJS destructured require",
+    `const { getAllUsers } = require("./user");`,
+    {
+      "user.js": `
+        function getAllUsers() {
+          return [];
+        }
+
+        module.exports = { getAllUsers };
+      `,
+    },
+    {
+      status: "resolved",
+      originalFile: "user.js",
+      originalName: "getAllUsers",
+    }
+  ),
+
+  runTest(
+    "CommonJS missing export",
+    `const { getUsers } = require("./user");`,
+    {
+      "user.js": `
+        function getAllUsers() {
+          return [];
+        }
+
+        module.exports = { getAllUsers };
       `,
     },
     {
