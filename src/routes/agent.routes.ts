@@ -1,4 +1,8 @@
 
+import {
+  analyzeFunction,
+  buildFunctionAnalysisAnswer,
+} from "../analysis/javascript-analyzer";
 import { Router } from "express";
 import path from "node:path";
 import { z } from "zod";
@@ -67,12 +71,16 @@ interface ToolObservation {
 interface FunctionEvidence {
   name: string;
   file: string;
+  kind: "function" | "arrow" | "class-method";
   declarationLine: number;
+  parameters: string[];
+  isAsync: boolean;
   returnLine?: number;
   returnExpression?: string;
   bodyFound: boolean;
   commentsPresent: boolean;
   exported: boolean;
+  dependencies: string[];
   relatedDeclaration?: {
     name: string;
     line: number;
@@ -188,29 +196,12 @@ function requiresSourceInspection(message: string): boolean {
   );
 }
 
-/**
- * Extracts a likely code identifier from a natural-language request.
- *
- * Examples:
- * "Explain the implementation of getUsers function" -> getUsers
- * "function getUsers" -> getUsers
- * "Find getUsers" -> getUsers
- */
 function extractSearchQuery(message: string): string | null {
   const patterns = [
-    // "getUsers function" or "getUsers method"
     /\b([A-Za-z_$][\w$]*)\s+(?:function|method|class)\b/i,
-
-    // "function getUsers" or "function named getUsers"
     /\b(?:function|method|class)\s+(?:named\s+)?([A-Za-z_$][\w$]*)/i,
-
-    // Explicitly quoted identifiers
     /["'`]([A-Za-z_$][\w$]*)["'`]/,
-
-    // "find getUsers", "inspect getUsers", "locate getUsers"
     /\b(?:find|inspect|locate)\s+(?:the\s+)?([A-Za-z_$][\w$]*)\b/i,
-
-    // "explain getUsers function"
     /\bexplain\s+(?:the\s+)?([A-Za-z_$][\w$]*)\s+(?:function|method|class)\b/i,
   ];
 
@@ -230,7 +221,6 @@ function extractSearchQuery(message: string): string | null {
     }
   }
 
-  // Fallback: find camelCase or PascalCase identifiers.
   const identifiers = message.match(
     /\b[A-Za-z_$][\w$]*[A-Z][\w$]*\b/g
   );
@@ -274,6 +264,7 @@ function findDefinitionPath(
       `\\bclass\\s+${escapedIdentifier}\\b`,
       `\\b(?:const|let|var)\\s+${escapedIdentifier}\\b\\s*=`,
       `\\b${escapedIdentifier}\\s*[:=]\\s*(?:async\\s*)?(?:function|\\([^)]*\\)\\s*=>)`,
+      `\\b${escapedIdentifier}\\s*\\([^)]*\\)\\s*\\{`,
     ].join("|")
   );
 
@@ -295,11 +286,13 @@ function findDefinitionPath(
   return null;
 }
 
+function getLineNumber(source: string, index: number): number {
+  return source.slice(0, index).split(/\r?\n/).length;
+}
+
 /**
- * Detects JavaScript-style comments while ignoring ordinary
- * quoted strings and template literal contents.
- *
- * This is a lightweight scanner, not a complete JavaScript parser.
+ * Lightweight JavaScript comment detector.
+ * Not a complete JavaScript parser.
  */
 function detectJavaScriptComments(source: string): boolean {
   let index = 0;
@@ -379,13 +372,8 @@ function detectJavaScriptComments(source: string): boolean {
   return false;
 }
 
-function getLineNumber(source: string, index: number): number {
-  return source.slice(0, index).split(/\r?\n/).length;
-}
-
 /**
- * Finds the opening brace's matching closing brace.
- * Ignores braces inside ordinary strings and comments.
+ * Finds a matching closing brace.
  */
 function findMatchingBrace(
   source: string,
@@ -502,6 +490,40 @@ function findMatchingBrace(
   return null;
 }
 
+/**
+ * Checks whether an index falls inside a class body.
+ * Uses basic class declaration matching.
+ */
+function isInsideClassBody(
+  source: string,
+  targetIndex: number
+): boolean {
+  const classPattern =
+    /\bclass\s+[A-Za-z_$][\w$]*(?:\s+extends\s+[^{]+)?\s*\{/g;
+
+  let match: RegExpExecArray | null;
+
+  while ((match = classPattern.exec(source)) !== null) {
+    const openingBrace =
+      match.index + match[0].lastIndexOf("{");
+
+    const closingBrace = findMatchingBrace(
+      source,
+      openingBrace
+    );
+
+    if (
+      closingBrace !== null &&
+      targetIndex > openingBrace &&
+      targetIndex < closingBrace
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function inspectJavaScriptFunction(
   source: string,
   file: string,
@@ -512,23 +534,115 @@ function inspectJavaScriptFunction(
     "\\$&"
   );
 
-  const traditionalFunctionPattern = new RegExp(
-    `\\bfunction\\s+${escapedName}\\s*\\([^)]*\\)\\s*\\{`,
+  type FunctionMatch = {
+    kind: FunctionEvidence["kind"];
+    match: RegExpExecArray;
+    parameters: string;
+    isAsync: boolean;
+    bodyStart: number;
+    declarationIndex: number;
+  };
+
+  const candidates: FunctionMatch[] = [];
+
+  // 1. Traditional and async function declarations.
+  const traditionalPattern = new RegExp(
+    `\\b(async\\s+)?function\\s+${escapedName}\\s*\\(([^)]*)\\)\\s*\\{`,
     "m"
   );
 
-  const match = traditionalFunctionPattern.exec(source);
+  const traditionalMatch = traditionalPattern.exec(source);
 
-  if (!match || match.index === undefined) {
+  if (traditionalMatch && traditionalMatch.index !== undefined) {
+    const bodyStart =
+      traditionalMatch.index +
+      traditionalMatch[0].lastIndexOf("{");
+
+    candidates.push({
+      kind: "function",
+      match: traditionalMatch,
+      parameters: traditionalMatch[2],
+      isAsync: Boolean(traditionalMatch[1]),
+      bodyStart,
+      declarationIndex: traditionalMatch.index,
+    });
+  }
+
+  // 2. Arrow functions assigned to const, let or var.
+  const arrowPattern = new RegExp(
+    [
+      `\\b(const|let|var)\\s+${escapedName}\\s*=\\s*`,
+      `(async\\s*)?`,
+      `(?:\\(([^)]*)\\)|([A-Za-z_$][\\w$]*))`,
+      `\\s*=>\\s*\\{`,
+    ].join(""),
+    "m"
+  );
+
+  const arrowMatch = arrowPattern.exec(source);
+
+  if (arrowMatch && arrowMatch.index !== undefined) {
+    const bodyStart =
+      arrowMatch.index +
+      arrowMatch[0].lastIndexOf("{");
+
+    candidates.push({
+      kind: "arrow",
+      match: arrowMatch,
+      parameters: arrowMatch[3] ?? arrowMatch[4] ?? "",
+      isAsync: Boolean(arrowMatch[2]),
+      bodyStart,
+      declarationIndex: arrowMatch.index,
+    });
+  }
+
+  // 3. Basic class methods.
+  const methodPattern = new RegExp(
+    [
+      `(?:^|\\n)\\s*`,
+      `(async\\s+)?`,
+      `${escapedName}\\s*\\(([^)]*)\\)\\s*\\{`,
+    ].join(""),
+    "m"
+  );
+
+  const methodMatch = methodPattern.exec(source);
+
+  if (methodMatch && methodMatch.index !== undefined) {
+    const nameOffset = methodMatch[0].indexOf(functionName);
+    const declarationIndex =
+      methodMatch.index + nameOffset;
+
+    const bodyStart =
+      methodMatch.index +
+      methodMatch[0].lastIndexOf("{");
+
+    if (isInsideClassBody(source, declarationIndex)) {
+      candidates.push({
+        kind: "class-method",
+        match: methodMatch,
+        parameters: methodMatch[2],
+        isAsync: Boolean(methodMatch[1]),
+        bodyStart,
+        declarationIndex,
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
     return null;
   }
 
-  const openingBrace =
-    match.index + match[0].lastIndexOf("{");
+  // Choose the earliest matching declaration.
+  candidates.sort(
+    (a, b) => a.declarationIndex - b.declarationIndex
+  );
+
+  const selected = candidates[0];
 
   const closingBrace = findMatchingBrace(
     source,
-    openingBrace
+    selected.bodyStart
   );
 
   if (closingBrace === null) {
@@ -536,10 +650,11 @@ function inspectJavaScriptFunction(
   }
 
   const body = source.slice(
-    openingBrace + 1,
+    selected.bodyStart + 1,
     closingBrace
   );
 
+  // Find a simple return expression.
   const returnMatch = /\breturn\s+([^;\n]+)\s*;?/.exec(body);
 
   let returnLine: number | undefined;
@@ -548,30 +663,113 @@ function inspectJavaScriptFunction(
   if (returnMatch && returnMatch.index !== undefined) {
     returnLine = getLineNumber(
       source,
-      openingBrace + 1 + returnMatch.index
+      selected.bodyStart + 1 + returnMatch.index
     );
 
     returnExpression = returnMatch[1].trim();
   }
 
-  const declarationLine = getLineNumber(
-    source,
-    match.index
-  );
+  // Parse simple parameters.
+  const parameters = selected.parameters
+    .split(",")
+    .map((parameter) =>
+      parameter.trim().replace(/=.*$/, "").trim()
+    )
+    .filter(Boolean)
+    .map((parameter) =>
+      parameter
+        .replace(/^\.\.\./, "")
+        .replace(/[?:].*$/, "")
+        .trim()
+    );
 
-  const escapedExportName = escapedName;
+  // Identify local declarations to reduce false dependencies.
+  const localDeclarations = new Set<string>();
 
+  const declarationPattern =
+    /\b(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g;
+
+  let declarationMatch: RegExpExecArray | null;
+
+  while ((declarationMatch = declarationPattern.exec(body)) !== null) {
+    localDeclarations.add(declarationMatch[1]);
+  }
+
+  // Identify possible external dependencies.
+  const excludedIdentifiers = new Set([
+    "return",
+    "const",
+    "let",
+    "var",
+    "function",
+    "if",
+    "else",
+    "for",
+    "while",
+    "switch",
+    "case",
+    "break",
+    "continue",
+    "new",
+    "this",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "async",
+    "await",
+    "throw",
+    "try",
+    "catch",
+    "finally",
+    "typeof",
+    "instanceof",
+    "in",
+    "of",
+    "class",
+    "super",
+  ]);
+
+  const dependencies = new Set<string>();
+  const identifierPattern = /\b[A-Za-z_$][\w$]*\b/g;
+
+  let identifierMatch: RegExpExecArray | null;
+
+  while ((identifierMatch = identifierPattern.exec(body)) !== null) {
+    const identifier = identifierMatch[0];
+
+    const previousCharacter = body[identifierMatch.index - 1];
+    const nextCharacter =
+      body[identifierMatch.index + identifier.length];
+
+    if (
+      excludedIdentifiers.has(identifier) ||
+      parameters.includes(identifier) ||
+      localDeclarations.has(identifier) ||
+      previousCharacter === "." ||
+      nextCharacter === ":" ||
+      nextCharacter === "("
+    ) {
+      continue;
+    }
+
+    dependencies.add(identifier);
+  }
+
+  // Detect supported export forms.
   const exportPattern = new RegExp(
     [
-      `module\\.exports\\s*=\\s*\\{[^}]*\\b${escapedExportName}\\b`,
-      `exports\\.${escapedExportName}\\s*=`,
-      `module\\.exports\\.${escapedExportName}\\s*=`,
+      `module\\.exports\\s*=\\s*\\{[^}]*\\b${escapedName}\\b`,
+      `exports\\.${escapedName}\\s*=`,
+      `module\\.exports\\.${escapedName}\\s*=`,
+      `export\\s+(?:async\\s+)?(?:function\\s+)?${escapedName}\\b`,
     ].join("|"),
     "m"
   );
 
   const exported = exportPattern.test(source);
 
+  // Find the declaration of a simple returned identifier.
   let relatedDeclaration:
     FunctionEvidence["relatedDeclaration"];
 
@@ -581,22 +779,22 @@ function inspectJavaScriptFunction(
     )?.[0];
 
     if (returnedIdentifier) {
-      const declarationPattern = new RegExp(
+      const relatedPattern = new RegExp(
         `\\b(?:const|let|var)\\s+${returnedIdentifier}\\s*=`,
         "m"
       );
 
-      const declarationMatch = declarationPattern.exec(source);
+      const relatedMatch = relatedPattern.exec(source);
 
       if (
-        declarationMatch &&
-        declarationMatch.index !== undefined
+        relatedMatch &&
+        relatedMatch.index !== undefined
       ) {
         relatedDeclaration = {
           name: returnedIdentifier,
           line: getLineNumber(
             source,
-            declarationMatch.index
+            relatedMatch.index
           ),
         };
       }
@@ -606,12 +804,19 @@ function inspectJavaScriptFunction(
   return {
     name: functionName,
     file,
-    declarationLine,
+    kind: selected.kind,
+    declarationLine: getLineNumber(
+      source,
+      selected.declarationIndex
+    ),
+    parameters,
+    isAsync: selected.isAsync,
     returnLine,
     returnExpression,
     bodyFound: true,
     commentsPresent: detectJavaScriptComments(source),
     exported,
+    dependencies: [...dependencies],
     relatedDeclaration,
   };
 }
@@ -622,46 +827,62 @@ function buildVerifiedSourceAnswer(
   const lines: string[] = [];
 
   lines.push(
-    `Found the function \`${evidence.name}\` in \`${evidence.file}\` at line ${evidence.declarationLine}.`
+    `Found ${evidence.kind} \`${evidence.name}\` in \`${evidence.file}\` at line ${evidence.declarationLine}.`
   );
 
-  if (evidence.bodyFound) {
-    if (evidence.returnExpression && evidence.returnLine) {
-      lines.push(
-        `Its return statement is on line ${evidence.returnLine} and returns \`${evidence.returnExpression}\`.`
-      );
-    } else {
-      lines.push(
-        "The function body was located, but no simple return statement was identified."
-      );
-    }
+  lines.push(
+    `Function type: ${evidence.kind}.`
+  );
+
+  lines.push(
+    `Async function: ${evidence.isAsync ? "Yes" : "No"}.`
+  );
+
+  if (evidence.parameters.length > 0) {
+    lines.push(
+      `Parameters: ${evidence.parameters.map((parameter) => `\`${parameter}\``).join(", ")}.`
+    );
+  } else {
+    lines.push("Parameters: None detected.");
+  }
+
+  if (evidence.returnExpression && evidence.returnLine) {
+    lines.push(
+      `Return statement: line ${evidence.returnLine}, returning \`${evidence.returnExpression}\`.`
+    );
+  } else {
+    lines.push(
+      "No simple return statement was detected."
+    );
   }
 
   if (evidence.relatedDeclaration) {
     lines.push(
-      `The returned identifier \`${evidence.relatedDeclaration.name}\` is declared at line ${evidence.relatedDeclaration.line}.`
+      `Returned identifier \`${evidence.relatedDeclaration.name}\` is declared at line ${evidence.relatedDeclaration.line}.`
     );
   }
 
-  if (evidence.exported) {
+  if (evidence.dependencies.length > 0) {
     lines.push(
-      "The function is exported from this file."
+      `Possible external dependencies referenced in the function body: ${evidence.dependencies.map((item) => `\`${item}\``).join(", ")}.`
     );
   } else {
     lines.push(
-      "No supported export statement for this function was detected in the inspected file."
+      "No external identifier dependencies were detected by the basic analyzer."
     );
   }
 
-  if (evidence.commentsPresent) {
-    lines.push(
-      "JavaScript-style comments were detected in the inspected file."
-    );
-  } else {
-    lines.push(
-      "No JavaScript-style comments were detected in the inspected file."
-    );
-  }
+  lines.push(
+    evidence.exported
+      ? "The function is exported from this file."
+      : "No supported export statement was detected."
+  );
+
+  lines.push(
+    evidence.commentsPresent
+      ? "JavaScript-style comments were detected in the inspected file."
+      : "No JavaScript-style comments were detected in the inspected file."
+  );
 
   return lines.join(" ");
 }
@@ -895,7 +1116,6 @@ router.post("/", async (req, res) => {
 
     const { message, workspace } = validation.data;
 
-    // Confirm that the workspace is resolvable before using tools.
     await resolveWorkspacePath(workspace);
 
     const inspectionRequired = requiresSourceInspection(message);
@@ -970,24 +1190,22 @@ router.post("/", async (req, res) => {
               "The source file was missing or truncated. I cannot verify the complete implementation.";
           } else {
             const identifier = query.match(
-              /[A-Za-z_$][\w$]*/g
-            )?.at(-1);
+              /[A-Za-z_$][\w$]*/
+            )?.[0];
 
             const evidence = identifier
-              ? inspectJavaScriptFunction(
-                  readResult.content,
-                  readResult.path ?? definitionPath,
-                  identifier
-                )
-              : null;
+  ? analyzeFunction(
+      readResult.content,
+      readResult.path ?? definitionPath,
+      identifier
+    )
+  : null;
 
             if (!evidence) {
               finalAnswer =
-                "I located and read the source file, but the requested symbol was not a traditional named JavaScript function that this inspector can currently analyze. No implementation details have been inferred.";
+                "I located and read the source file, but could not identify a supported function declaration. No implementation details have been inferred.";
             } else {
-              // The final answer uses verified source facts.
-              // The LLM cannot add unsupported claims.
-              finalAnswer = buildVerifiedSourceAnswer(evidence);
+             finalAnswer = buildFunctionAnalysisAnswer(evidence);
             }
           }
         }

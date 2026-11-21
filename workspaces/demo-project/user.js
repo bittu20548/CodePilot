@@ -4,8 +4,8 @@ const users = [
   { id: 3, name: "Amit" }
 ];
 
-function getUsers() {
+function getAllUsers() {
   return users;
 }
 
-module.exports = { getUsers };
+module.exports = { getAllUsers };
