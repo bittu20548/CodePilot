@@ -3,6 +3,14 @@ import path from "node:path";
 import * as ts from "typescript";
 import { z } from "zod";
 import { resolveWorkspacePath } from "../security/workspace";
+import { extractImportBindings } from "../analysis/import-bindings";
+import { extractExportSymbols } from "../analysis/export-symbols";
+import {
+  resolveImportedSymbols,
+  type SymbolResolution,
+} from "../analysis/symbol-resolver";
+import type { ExportSymbol } from "../analysis/export-symbols";
+import type { ImportBinding } from "../analysis/import-bindings";
 
 const schema = z.object({
   path: z.string().min(1).max(500),
@@ -554,6 +562,18 @@ export const importExportAnalyzerTool = {
       file: string;
       exports: string[];
     }> = [];
+    // Detailed metadata used by symbol resolution.
+const analyzedFileSet = new Set<string>();
+
+const bindingsByFile = new Map<
+  string,
+  ImportBinding[]
+>();
+
+const exportsByFile = new Map<
+  string,
+  ExportSymbol[]
+>();
 
     for (const file of files) {
       const absolutePath = await resolveWorkspacePath(
@@ -582,9 +602,29 @@ export const importExportAnalyzerTool = {
         getScriptKind(file)
       );
 
-      const imports = extractImports(sourceFile);
-      const exports = extractExports(sourceFile);
+        const imports = extractImports(sourceFile);
+const exports = extractExports(sourceFile);
 
+// Extract detailed symbol information
+// from the same AST.
+const importBindings =
+  extractImportBindings(sourceFile);
+
+const exportSymbols =
+  extractExportSymbols(sourceFile);
+
+// Store metadata for later resolution.
+analyzedFileSet.add(file);
+
+bindingsByFile.set(
+  file,
+  importBindings
+);
+
+exportsByFile.set(
+  file,
+  exportSymbols
+);
       fileExports.push({
         file,
         exports,
@@ -621,7 +661,31 @@ export const importExportAnalyzerTool = {
         });
       }
     }
+    // Resolve imported symbols across the repository.
+const symbolResolutions: SymbolResolution[] = [];
 
+for (const [importer, bindings] of bindingsByFile) {
+  const resolutions = resolveImportedSymbols({
+    importer,
+    bindings,
+    fileSet: analyzedFileSet,
+    exportsByFile,
+  });
+
+  symbolResolutions.push(...resolutions);
+}
+
+const resolvedSymbols = symbolResolutions.filter(
+  (item) => item.status === "resolved"
+).length;
+
+const missingModules = symbolResolutions.filter(
+  (item) => item.status === "missing-module"
+).length;
+
+const missingExports = symbolResolutions.filter(
+  (item) => item.status === "missing-export"
+).length;
     const internalCount = relationships.filter(
       (item) => item.type === "internal"
     ).length;
@@ -642,6 +706,9 @@ export const importExportAnalyzerTool = {
       summary: {
         scannedFiles: files.length,
         totalRelationships: relationships.length,
+        resolvedSymbols,
+           missingModules,
+           missingExports,
         internalImports: internalCount,
         externalImports: externalCount,
         unresolvedImports: unresolvedCount,
@@ -654,6 +721,15 @@ export const importExportAnalyzerTool = {
 
       relationships,
       fileExports,
+      symbolAnalysis: {
+  summary: {
+    totalImports: symbolResolutions.length,
+    resolvedSymbols,
+    missingModules,
+    missingExports,
+  },
+  resolutions: symbolResolutions,
+},
 
       note:
         "AST-based static analysis. Dynamic runtime imports, configuration-dependent aliases, and unresolved paths may require additional resolution.",
