@@ -1,6 +1,6 @@
-
 import fs from "node:fs/promises";
 import path from "node:path";
+import * as ts from "typescript";
 import { z } from "zod";
 import { resolveWorkspacePath } from "../security/workspace";
 
@@ -9,8 +9,14 @@ const schema = z.object({
 });
 
 const extensions = [
-  ".js", ".jsx", ".mjs", ".cjs",
-  ".ts", ".tsx", ".mts", ".cts",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".ts",
+  ".tsx",
+  ".mts",
+  ".cts",
 ];
 
 const ignoredDirectories = new Set([
@@ -32,38 +38,135 @@ interface ImportReference {
   syntax: string;
 }
 
-function extractImports(source: string): ImportReference[] {
+function getScriptKind(filePath: string): ts.ScriptKind {
+  const extension = path.extname(filePath).toLowerCase();
+
+  if (extension === ".tsx") return ts.ScriptKind.TSX;
+  if (extension === ".jsx") return ts.ScriptKind.JSX;
+
+  if (
+    extension === ".ts" ||
+    extension === ".mts" ||
+    extension === ".cts"
+  ) {
+    return ts.ScriptKind.TS;
+  }
+
+  return ts.ScriptKind.JS;
+}
+
+function getStringValue(
+  node: ts.Expression
+): string | null {
+  if (
+    ts.isStringLiteral(node) ||
+    ts.isNoSubstitutionTemplateLiteral(node)
+  ) {
+    return node.text;
+  }
+
+  return null;
+}
+
+function extractImports(
+  sourceFile: ts.SourceFile
+): ImportReference[] {
   const imports: ImportReference[] = [];
 
-  const patterns = [
-    {
-      syntax: "import",
-      regex: /\bimport\s+(?:[\s\S]*?\s+from\s*)?["']([^"']+)["']/g,
-    },
-    {
-      syntax: "export-from",
-      regex: /\bexport\s+[\s\S]*?\s+from\s*["']([^"']+)["']/g,
-    },
-    {
-      syntax: "require",
-      regex: /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
-    },
-    {
-      syntax: "dynamic-import",
-      regex: /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
-    },
-  ];
+  function addImport(
+    specifier: string | null,
+    syntax: string
+  ): void {
+    if (!specifier) return;
 
-  for (const pattern of patterns) {
-    for (const match of source.matchAll(pattern.regex)) {
-      if (match[1]) {
-        imports.push({
-          specifier: match[1],
-          syntax: pattern.syntax,
-        });
+    imports.push({
+      specifier,
+      syntax,
+    });
+  }
+
+  function visit(node: ts.Node): void {
+    // ES module imports:
+    // import { something } from "./file"
+    if (ts.isImportDeclaration(node)) {
+      const specifier = getStringValue(
+        node.moduleSpecifier as ts.Expression
+      );
+
+      addImport(specifier, "import");
+    }
+
+    // Re-exports:
+    // export { something } from "./file"
+    // export * from "./file"
+    if (ts.isExportDeclaration(node)) {
+      if (node.moduleSpecifier) {
+        const specifier = getStringValue(
+          node.moduleSpecifier as ts.Expression
+        );
+
+        addImport(specifier, "export-from");
       }
     }
+
+    // CommonJS:
+    // const file = require("./file")
+    if (ts.isCallExpression(node)) {
+      if (
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "require" &&
+        node.arguments.length === 1
+      ) {
+        addImport(
+          getStringValue(node.arguments[0]),
+          "require"
+        );
+      }
+
+      // Dynamic import:
+      // await import("./file")
+      if (
+        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        node.arguments.length === 1
+      ) {
+        addImport(
+          getStringValue(node.arguments[0]),
+          "dynamic-import"
+        );
+      }
+    }
+
+    // TypeScript import type:
+    // type User = import("./user").User
+    if (ts.isImportTypeNode(node)) {
+      if (ts.isLiteralTypeNode(node.argument)) {
+        addImport(
+          getStringValue(node.argument.literal as ts.Expression),
+          "import-type"
+        );
+      }
+    }
+
+    // TypeScript import equals:
+    // import user = require("./user")
+    if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference)
+    ) {
+      const expression = node.moduleReference.expression;
+
+      if (expression) {
+        addImport(
+          getStringValue(expression),
+          "require"
+        );
+      }
+    }
+
+    ts.forEachChild(node, visit);
   }
+
+  visit(sourceFile);
 
   // Remove duplicate references.
   return Array.from(
@@ -76,43 +179,249 @@ function extractImports(source: string): ImportReference[] {
   );
 }
 
-function extractExports(source: string): string[] {
-  const exports = new Set<string>();
+function getNameText(
+  name: ts.PropertyName | ts.BindingName | ts.DeclarationName | undefined
+): string[] {
+  if (!name) return [];
 
-  const declarationPattern =
-    /\bexport\s+(?:declare\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z_$][\w$]*)/g;
-
-  for (const match of source.matchAll(declarationPattern)) {
-    if (match[1]) exports.add(match[1]);
+  if (ts.isIdentifier(name)) {
+    return [name.text];
   }
 
-  const namedPattern = /\bexport\s*\{\s*([^}]+)\s*\}/g;
+  if (
+    ts.isStringLiteral(name) ||
+    ts.isNumericLiteral(name)
+  ) {
+    return [name.text];
+  }
 
-  for (const match of source.matchAll(namedPattern)) {
-    if (!match[1]) continue;
+  if (ts.isObjectBindingPattern(name)) {
+    return name.elements.flatMap((element) =>
+      getNameText(element.name)
+    );
+  }
 
-    for (const item of match[1].split(",")) {
-      const parts = item.trim().split(/\s+as\s+/);
-      const exportedName = parts[1] ?? parts[0];
+  if (ts.isArrayBindingPattern(name)) {
+    return name.elements.flatMap((element) => {
+      if (ts.isOmittedExpression(element)) return [];
+      return getNameText(element.name);
+    });
+  }
 
-      if (exportedName) exports.add(exportedName.trim());
+  return [];
+}
+
+function getPropertyName(
+  name: ts.PropertyName | undefined
+): string | null {
+  if (!name) return null;
+
+  if (
+    ts.isIdentifier(name) ||
+    ts.isStringLiteral(name) ||
+    ts.isNumericLiteral(name)
+  ) {
+    return name.text;
+  }
+
+  if (
+    ts.isComputedPropertyName(name) &&
+    (
+      ts.isStringLiteral(name.expression) ||
+      ts.isNumericLiteral(name.expression)
+    )
+  ) {
+    return name.expression.text;
+  }
+
+  return null;
+}
+
+function isModuleExports(
+  expression: ts.Expression
+): boolean {
+  return (
+    ts.isPropertyAccessExpression(expression) &&
+    ts.isIdentifier(expression.expression) &&
+    expression.expression.text === "module" &&
+    expression.name.text === "exports"
+  );
+}
+
+function getCommonJsObjectExports(
+  expression: ts.Expression
+): string[] {
+  if (!ts.isObjectLiteralExpression(expression)) {
+    return [];
+  }
+
+  const names: string[] = [];
+
+  for (const property of expression.properties) {
+    if (ts.isSpreadAssignment(property)) {
+      continue;
+    }
+
+    if (
+      ts.isPropertyAssignment(property) ||
+      ts.isMethodDeclaration(property) ||
+      ts.isGetAccessorDeclaration(property) ||
+      ts.isSetAccessorDeclaration(property)
+    ) {
+      const name = getPropertyName(property.name);
+
+      if (name) names.push(name);
+      continue;
+    }
+
+    if (ts.isShorthandPropertyAssignment(property)) {
+      names.push(property.name.text);
     }
   }
 
-  if (/\bexport\s+default\b/.test(source)) {
-    exports.add("default");
+  return names;
+}
+
+function extractExports(
+  sourceFile: ts.SourceFile
+): string[] {
+  const exports = new Set<string>();
+
+  function addDeclarationNames(
+    statement: ts.Statement
+  ): void {
+    if (ts.isFunctionDeclaration(statement)) {
+      getNameText(statement.name).forEach((name) =>
+        exports.add(name)
+      );
+      return;
+    }
+
+    if (ts.isClassDeclaration(statement)) {
+      getNameText(statement.name).forEach((name) =>
+        exports.add(name)
+      );
+      return;
+    }
+
+    if (ts.isEnumDeclaration(statement)) {
+      exports.add(statement.name.text);
+      return;
+    }
+
+    if (ts.isInterfaceDeclaration(statement)) {
+      exports.add(statement.name.text);
+      return;
+    }
+
+    if (ts.isTypeAliasDeclaration(statement)) {
+      exports.add(statement.name.text);
+      return;
+    }
+
+    if (ts.isModuleDeclaration(statement)) {
+      getNameText(statement.name).forEach((name) =>
+        exports.add(name)
+      );
+      return;
+    }
+
+    if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        getNameText(declaration.name).forEach((name) =>
+          exports.add(name)
+        );
+      }
+    }
   }
 
-  if (/\bmodule\.exports\s*=/.test(source)) {
-    exports.add("module.exports");
+  function visit(node: ts.Node): void {
+    // export { foo, bar as baz }
+    // export * from "./file"
+    if (ts.isExportDeclaration(node)) {
+      const clause = node.exportClause;
+
+      if (!clause) {
+        if (node.moduleSpecifier) {
+          exports.add("*");
+        }
+      } else if (ts.isNamedExports(clause)) {
+        for (const element of clause.elements) {
+          exports.add(element.name.text);
+        }
+      } else if (ts.isNamespaceExport(clause)) {
+        exports.add(clause.name.text);
+      }
+    }
+
+    // export default something
+    // export = something
+    if (ts.isExportAssignment(node)) {
+      exports.add(node.isExportEquals ? "export=" : "default");
+    }
+
+    // export function foo() {}
+    // export class User {}
+    // export const users = []
+    if (ts.isStatement(node) && ts.canHaveModifiers(node)) {
+      const modifiers = ts.getModifiers(node) ?? [];
+
+      const hasExport = modifiers.some(
+        (modifier) =>
+          modifier.kind === ts.SyntaxKind.ExportKeyword
+      );
+
+      const hasDefault = modifiers.some(
+        (modifier) =>
+          modifier.kind === ts.SyntaxKind.DefaultKeyword
+      );
+
+      if (hasExport) {
+        if (hasDefault) {
+          exports.add("default");
+        }
+
+        addDeclarationNames(node);
+      }
+    }
+
+    // CommonJS exports:
+    // module.exports = { getUsers, UserService }
+    // exports.getUsers = getUsers
+    // module.exports.getUsers = getUsers
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      const left = node.left;
+      const right = node.right;
+
+      if (isModuleExports(left)) {
+        exports.add("module.exports");
+
+        for (const name of getCommonJsObjectExports(right)) {
+          exports.add(name);
+        }
+      }
+
+      if (ts.isPropertyAccessExpression(left)) {
+        if (
+          ts.isIdentifier(left.expression) &&
+          left.expression.text === "exports"
+        ) {
+          exports.add(left.name.text);
+        }
+
+        if (isModuleExports(left.expression)) {
+          exports.add(left.name.text);
+        }
+      }
+    }
+
+    ts.forEachChild(node, visit);
   }
 
-  const commonJsPattern =
-    /\bexports\.([A-Za-z_$][\w$]*)\s*=/g;
-
-  for (const match of source.matchAll(commonJsPattern)) {
-    if (match[1]) exports.add(match[1]);
-  }
+  visit(sourceFile);
 
   return Array.from(exports);
 }
@@ -123,14 +432,23 @@ function resolveRelativeImport(
   fileSet: Set<string>
 ): string | null {
   const base = path.posix.normalize(
-    path.posix.join(path.posix.dirname(importer), specifier)
+    path.posix.join(
+      path.posix.dirname(importer),
+      specifier
+    )
   );
 
   const candidates = [base];
 
   for (const extension of extensions) {
     candidates.push(base + extension);
-    candidates.push(path.posix.join(base, "index" + extension));
+
+    candidates.push(
+      path.posix.join(
+        base,
+        "index" + extension
+      )
+    );
   }
 
   for (const candidate of candidates) {
@@ -146,7 +464,7 @@ export const importExportAnalyzerTool = {
   name: "analyze_imports_exports",
 
   description:
-    "Analyze source code imports, exports, and relationships between repository files.",
+    "Analyze source code imports, exports, and relationships between repository files using TypeScript AST parsing.",
 
   schema,
 
@@ -161,6 +479,7 @@ export const importExportAnalyzerTool = {
     }
 
     const files: string[] = [];
+
     let skippedLargeFiles = 0;
     let stoppedEarly = false;
 
@@ -190,12 +509,22 @@ export const importExportAnalyzerTool = {
           ? `${relativeDirectory}/${entry.name}`
           : entry.name;
 
-        const absolutePath = path.join(directory, entry.name);
+        const absolutePath = path.join(
+          directory,
+          entry.name
+        );
 
         if (entry.isDirectory()) {
-          if (ignoredDirectories.has(entry.name)) continue;
+          if (ignoredDirectories.has(entry.name)) {
+            continue;
+          }
 
-          await scan(absolutePath, relativePath, depth + 1);
+          await scan(
+            absolutePath,
+            relativePath,
+            depth + 1
+          );
+
           continue;
         }
 
@@ -212,6 +541,7 @@ export const importExportAnalyzerTool = {
     await scan(rootPath, "", 0);
 
     const fileSet = new Set(files);
+
     const relationships: Array<{
       from: string;
       to: string | null;
@@ -239,10 +569,21 @@ export const importExportAnalyzerTool = {
         continue;
       }
 
-      const source = await fs.readFile(absolutePath, "utf-8");
+      const source = await fs.readFile(
+        absolutePath,
+        "utf-8"
+      );
 
-      const imports = extractImports(source);
-      const exports = extractExports(source);
+      const sourceFile = ts.createSourceFile(
+        file,
+        source,
+        ts.ScriptTarget.Latest,
+        true,
+        getScriptKind(file)
+      );
+
+      const imports = extractImports(sourceFile);
+      const exports = extractExports(sourceFile);
 
       fileExports.push({
         file,
@@ -290,7 +631,9 @@ export const importExportAnalyzerTool = {
     ).length;
 
     const unresolvedCount = relationships.filter(
-      (item) => item.type === "internal" && item.to === null
+      (item) =>
+        item.type === "internal" &&
+        item.to === null
     ).length;
 
     return {
@@ -313,7 +656,7 @@ export const importExportAnalyzerTool = {
       fileExports,
 
       note:
-        "Static analysis only. Aliases, complex syntax, and unresolved imports require further parsing or configuration-aware resolution.",
+        "AST-based static analysis. Dynamic runtime imports, configuration-dependent aliases, and unresolved paths may require additional resolution.",
     };
   },
 };
