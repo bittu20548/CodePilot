@@ -2,6 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import * as ts from "typescript";
 import { z } from "zod";
+import {
+  buildSymbolDependencyGraph,
+} from "../analysis/symbol-dependency-graph";
 import { resolveWorkspacePath } from "../security/workspace";
 import { extractImportBindings } from "../analysis/import-bindings";
 import { extractExportSymbols } from "../analysis/export-symbols";
@@ -686,6 +689,8 @@ const missingModules = symbolResolutions.filter(
 const missingExports = symbolResolutions.filter(
   (item) => item.status === "missing-export"
 ).length;
+const symbolDependencyGraph =
+  buildSymbolDependencyGraph(symbolResolutions);
     const internalCount = relationships.filter(
       (item) => item.type === "internal"
     ).length;
@@ -729,6 +734,7 @@ const missingExports = symbolResolutions.filter(
     missingExports,
   },
   resolutions: symbolResolutions,
+  dependencyGraph: symbolDependencyGraph,
 },
 
       note:
