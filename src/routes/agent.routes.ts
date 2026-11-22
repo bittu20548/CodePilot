@@ -4,7 +4,11 @@ import {
   buildFunctionAnalysisAnswer,
 } from "../analysis/javascript-analyzer";
 import { Router } from "express";
-import path from "node:path";
+import {
+  ALLOWED_TOOLS,
+  parseAgentAction,
+  validateToolPath,
+} from "../agent/agent.utils";
 import { z } from "zod";
 
 import { OllamaProvider } from "../providers/ollama.provider";
@@ -18,6 +22,13 @@ const llm = new OllamaProvider();
 const MAX_TOOL_CALLS = 5;
 const MAX_ANSWER_LENGTH = 3000;
 const MAX_OBSERVATION_LENGTH = 8000;
+
+interface ToolObservation {
+  tool: string;
+  input: Record<string, unknown>;
+  result?: unknown;
+  error?: string;
+}
 
 const requestSchema = z.object({
   message: z.string().trim().min(1).max(10000),
@@ -58,127 +69,6 @@ const AGENT_TOOLS = [
     },
   },
 ] as const;
-
-type AgentAction =
-  | {
-      action: "tool";
-      tool: string;
-      input: Record<string, unknown>;
-    }
-  | {
-      action: "final";
-      answer: string;
-    };
-
-interface ToolObservation {
-  tool: string;
-  input: Record<string, unknown>;
-  result?: unknown;
-  error?: string;
-}
-
-const ALLOWED_TOOLS = new Set<string>(
-  AGENT_TOOLS.map((tool) => tool.name)
-);
-
-function parseAgentAction(content: string): AgentAction {
-  let parsed: unknown;
-
-  try {
-    parsed = JSON.parse(content.trim());
-  } catch {
-    const cleaned = content
-      .replace(/```(?:json)?/gi, "")
-      .trim();
-
-    const match = cleaned.match(/\{[\s\S]*\}/);
-
-    if (!match) {
-      throw new Error("Model did not return valid JSON");
-    }
-
-    parsed = JSON.parse(match[0]);
-  }
-
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    Array.isArray(parsed)
-  ) {
-    throw new Error("Invalid agent response");
-  }
-
-  const value = parsed as Record<string, unknown>;
-
-  if (
-    value.action === "final" &&
-    typeof value.answer === "string"
-  ) {
-    return {
-      action: "final",
-      answer: value.answer,
-    };
-  }
-
-  const selectedTool =
-    value.action === "tool"
-      ? value.tool
-      : value.action;
-
-  if (
-    typeof selectedTool === "string" &&
-    ALLOWED_TOOLS.has(selectedTool) &&
-    typeof value.input === "object" &&
-    value.input !== null &&
-    !Array.isArray(value.input)
-  ) {
-    if (
-      value.tool !== undefined &&
-      value.tool !== selectedTool
-    ) {
-      throw new Error("Agent action and tool name do not match");
-    }
-
-    return {
-      action: "tool",
-      tool: selectedTool,
-      input: value.input as Record<string, unknown>,
-    };
-  }
-
-  throw new Error("Invalid agent action format");
-}
-
-function validateToolPath(
-  input: Record<string, unknown>,
-  workspace: string
-): void {
-  const requestedPath = input.path;
-
-  if (typeof requestedPath !== "string") {
-    throw new Error("Tool requires a valid path");
-  }
-
-  const normalizedWorkspace = path.posix
-    .normalize(workspace.replace(/\\/g, "/"))
-    .replace(/\/$/, "");
-
-  const normalizedRequested = path.posix.normalize(
-    requestedPath.replace(/\\/g, "/")
-  );
-
-  if (
-    path.posix.isAbsolute(normalizedRequested) ||
-    (
-      normalizedRequested !== normalizedWorkspace &&
-      !normalizedRequested.startsWith(normalizedWorkspace + "/")
-    )
-  ) {
-    throw new Error(
-      "Tool path must remain inside the selected workspace"
-    );
-  }
-}
 
 function isCodeChangeRequest(message: string): boolean {
   return /\b(add|create|implement|modify|change|update|edit|refactor|fix|remove|delete|rename|replace)\b/i.test(
