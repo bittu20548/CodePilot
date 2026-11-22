@@ -5,3 +5,4 @@ dist/
 .DS_Store
 EOF
 /src/generated/prisma
+.codepilot/
