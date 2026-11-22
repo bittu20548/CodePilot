@@ -6,9 +6,12 @@ import {
 import { Router } from "express";
 import {
   ALLOWED_TOOLS,
-  parseAgentAction,
   validateToolPath,
 } from "../agent/agent.utils";
+import {
+  MAX_TOOL_CALLS,
+  runAgentLoop,
+} from "../agent/agent.orchestrator";
 import { z } from "zod";
 
 import { OllamaProvider } from "../providers/ollama.provider";
@@ -19,7 +22,6 @@ import type { ChatMessage } from "../providers/llm.provider";
 const router = Router();
 const llm = new OllamaProvider();
 
-const MAX_TOOL_CALLS = 5;
 const MAX_ANSWER_LENGTH = 3000;
 const MAX_OBSERVATION_LENGTH = 8000;
 
@@ -633,94 +635,26 @@ ${workspace}
         },
       ];
 
-      const executedActions = new Set<string>();
+      const agentResult = await runAgentLoop({
+        llm,
+        conversation,
+        message,
+        workspace,
+        requireToolCall: true,
 
-      for (
-        let step = 0;
-        step < MAX_TOOL_CALLS;
-        step++
-      ) {
-        const aiResult = await llm.chat(conversation);
+        runTool: (tool, input) =>
+          runTool(tool, input, workspace),
 
-        model = aiResult.model;
+        prepareToolResult,
+        serializeObservation,
+        buildSynthesisMessages,
+        validateFinalAnswer,
+      });
 
-        const action = parseAgentAction(aiResult.content);
-
-        if (action.action === "final") {
-          finalAnswer = validateFinalAnswer(action.answer);
-          break;
-        }
-
-        const actionKey = JSON.stringify({
-          tool: action.tool,
-          input: action.input,
-        });
-
-        if (executedActions.has(actionKey)) {
-          conversation.push({
-            role: "user",
-            content: `
-You already executed this exact tool action.
-Do not repeat it.
-Use existing observations to provide a final answer.
-`,
-          });
-
-          continue;
-        }
-
-        executedActions.add(actionKey);
-
-        const observation = await runTool(
-          action.tool,
-          action.input,
-          workspace
-        );
-
-        observations.push(observation);
-
-        if (!observation.error) {
-          toolsUsed.push(action.tool);
-        }
-
-        conversation.push({
-          role: "assistant",
-          content: aiResult.content,
-        });
-
-        conversation.push({
-          role: "user",
-          content: `
-Tool observation:
-${serializeObservation(
-  observation.error
-    ? { error: observation.error }
-    : prepareToolResult(
-        observation.tool,
-        observation.result
-      )
-)}
-
-Use this evidence to decide your next action.
-`,
-        });
-      }
-
-      if (!finalAnswer) {
-        const synthesisMessages = buildSynthesisMessages(
-          message,
-          workspace,
-          observations
-        );
-
-        const finalResult = await llm.chat(synthesisMessages);
-
-        model = finalResult.model;
-
-        finalAnswer = validateFinalAnswer(
-          finalResult.content
-        );
-      }
+      finalAnswer = agentResult.finalAnswer;
+      model = agentResult.model;
+      observations.push(...agentResult.observations);
+      toolsUsed.push(...agentResult.toolsUsed);
     }
 
     return res.json({
