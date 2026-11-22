@@ -1,7 +1,8 @@
-
 import { listFilesTool } from "./list-files.tool";
 import { readFileTool } from "./read-file.tool";
 import { searchCodeTool } from "./search-code.tool";
+import { previewFileEditTool } from "./preview-file-edit.tool";
+import { applyFileEditTool } from "./apply-file-edit.tool";
 
 import { projectAnalyzerTool } from "./project-analyzer.tool";
 import { dependencyAnalyzerTool } from "./dependency-analyzer.tool";
@@ -24,6 +25,10 @@ const tools = new Map<string, ToolDefinition>();
 tools.set(listFilesTool.name, listFilesTool);
 tools.set(readFileTool.name, readFileTool);
 tools.set(searchCodeTool.name, searchCodeTool);
+
+// File editing tools
+tools.set(previewFileEditTool.name, previewFileEditTool);
+tools.set(applyFileEditTool.name, applyFileEditTool);
 
 // Repository intelligence tools
 tools.set(projectAnalyzerTool.name, projectAnalyzerTool);

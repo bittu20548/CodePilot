@@ -1,191 +1,91 @@
-
 import { Router } from "express";
 import { executeTool } from "../tools/tool.registry";
 
 const router = Router();
 
-// 1. Analyze project structure
-router.post("/analyze-project", async (req, res) => {
-  try {
-    const result = await executeTool(
-      "analyze_project",
-      req.body
-    );
+const registerToolRoute = (
+  route: string,
+  toolName: string,
+  errorMessage: string
+) => {
+  router.post(route, async (req, res) => {
+    try {
+      const result = await executeTool(toolName, req.body);
 
-    return res.status(200).json({
-      success: true,
-      data: result,
-    });
-  } catch (error) {
-    return res.status(400).json({
-      success: false,
-      error:
-        error instanceof Error
-          ? error.message
-          : "Project analysis failed",
-    });
-  }
-});
+      return res.status(200).json({
+        success: true,
+        data: result,
+      });
+    } catch (error) {
+      return res.status(400).json({
+        success: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : errorMessage,
+      });
+    }
+  });
+};
 
-// 2. Analyze dependencies
-router.post("/analyze-dependencies", async (req, res) => {
-  try {
-    const result = await executeTool(
-      "analyze_dependencies",
-      req.body
-    );
+registerToolRoute(
+  "/analyze-project",
+  "analyze_project",
+  "Project analysis failed"
+);
 
-    return res.status(200).json({
-      success: true,
-      data: result,
-    });
-  } catch (error) {
-    return res.status(400).json({
-      success: false,
-      error:
-        error instanceof Error
-          ? error.message
-          : "Dependency analysis failed",
-    });
-  }
-});
+registerToolRoute(
+  "/analyze-dependencies",
+  "analyze_dependencies",
+  "Dependency analysis failed"
+);
 
-// 3. Analyze entry points
-router.post("/analyze-entry-points", async (req, res) => {
-  try {
-    const result = await executeTool(
-      "analyze_entry_points",
-      req.body
-    );
+registerToolRoute(
+  "/analyze-entry-points",
+  "analyze_entry_points",
+  "Entry point analysis failed"
+);
 
-    return res.status(200).json({
-      success: true,
-      data: result,
-    });
-  } catch (error) {
-    return res.status(400).json({
-      success: false,
-      error:
-        error instanceof Error
-          ? error.message
-          : "Entry point analysis failed",
-    });
-  }
-});
+registerToolRoute(
+  "/analyze-imports-exports",
+  "analyze_imports_exports",
+  "Import/export analysis failed"
+);
 
-// 4. Analyze imports and exports
-router.post("/analyze-imports-exports", async (req, res) => {
-  try {
-    const result = await executeTool(
-      "analyze_imports_exports",
-      req.body
-    );
+registerToolRoute(
+  "/analyze-repository",
+  "analyze_repository",
+  "Repository analysis failed"
+);
 
-    return res.status(200).json({
-      success: true,
-      data: result,
-    });
-  } catch (error) {
-    return res.status(400).json({
-      success: false,
-      error:
-        error instanceof Error
-          ? error.message
-          : "Import/export analysis failed",
-    });
-  }
-});
+registerToolRoute(
+  "/list-files",
+  "list_files",
+  "File listing failed"
+);
 
-// 5. Analyze complete repository
-router.post("/analyze-repository", async (req, res) => {
-  try {
-    const result = await executeTool(
-      "analyze_repository",
-      req.body
-    );
+registerToolRoute(
+  "/read-file",
+  "read_file",
+  "File reading failed"
+);
 
-    return res.status(200).json({
-      success: true,
-      data: result,
-    });
-  } catch (error) {
-    return res.status(400).json({
-      success: false,
-      error:
-        error instanceof Error
-          ? error.message
-          : "Repository analysis failed",
-    });
-  }
-});
+registerToolRoute(
+  "/search-code",
+  "search_code",
+  "Code search failed"
+);
 
-// 6. List files
-router.post("/list-files", async (req, res) => {
-  try {
-    const result = await executeTool(
-      "list_files",
-      req.body
-    );
+registerToolRoute(
+  "/preview-file-edit",
+  "preview_file_edit",
+  "File edit preview failed"
+);
 
-    return res.status(200).json({
-      success: true,
-      data: result,
-    });
-  } catch (error) {
-    return res.status(400).json({
-      success: false,
-      error:
-        error instanceof Error
-          ? error.message
-          : "File listing failed",
-    });
-  }
-});
-
-// 7. Read file
-router.post("/read-file", async (req, res) => {
-  try {
-    const result = await executeTool(
-      "read_file",
-      req.body
-    );
-
-    return res.status(200).json({
-      success: true,
-      data: result,
-    });
-  } catch (error) {
-    return res.status(400).json({
-      success: false,
-      error:
-        error instanceof Error
-          ? error.message
-          : "File reading failed",
-    });
-  }
-});
-
-// 8. Search code
-router.post("/search-code", async (req, res) => {
-  try {
-    const result = await executeTool(
-      "search_code",
-      req.body
-    );
-
-    return res.status(200).json({
-      success: true,
-      data: result,
-    });
-  } catch (error) {
-    return res.status(400).json({
-      success: false,
-      error:
-        error instanceof Error
-          ? error.message
-          : "Code search failed",
-    });
-  }
-});
+registerToolRoute(
+  "/apply-file-edit",
+  "apply_file_edit",
+  "File edit failed"
+);
 
 export default router;
