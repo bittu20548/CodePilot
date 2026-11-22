@@ -78,8 +78,11 @@ export const runTestsTool = {
           cwd: projectRoot,
           shell: false,
           windowsHide: true,
+          detached: process.platform !== "win32",
           env: {
-            ...process.env,
+            PATH: process.env.PATH ?? "",
+            HOME: process.env.HOME ?? "",
+            TMPDIR: process.env.TMPDIR ?? "/tmp",
             CI: "true",
           },
         }
@@ -125,7 +128,16 @@ export const runTestsTool = {
 
       const timeout = setTimeout(() => {
         timedOut = true;
-        child.kill("SIGTERM");
+
+        if (process.platform !== "win32" && child.pid) {
+          try {
+            process.kill(-child.pid, "SIGTERM");
+          } catch {
+            child.kill("SIGTERM");
+          }
+        } else {
+          child.kill("SIGTERM");
+        }
       }, TIMEOUT_MS);
 
       child.on("error", (error) => {

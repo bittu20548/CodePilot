@@ -1,11 +1,12 @@
+
 import { listFilesTool } from "./list-files.tool";
 import { readFileTool } from "./read-file.tool";
 import { searchCodeTool } from "./search-code.tool";
 import { previewFileEditTool } from "./preview-file-edit.tool";
 import { applyFileEditTool } from "./apply-file-edit.tool";
-//import { applyFileEditTool } from "./apply-file-edit.tool";
 import { runTestsTool } from "./run-tests.tool";
 import { proposeFileEditTool } from "./propose-file-edit.tool";
+import { analyzeTestFailureTool } from "./analyze-test-failure.tool";
 import { projectAnalyzerTool } from "./project-analyzer.tool";
 import { dependencyAnalyzerTool } from "./dependency-analyzer.tool";
 import { entryPointAnalyzerTool } from "./entry-point-analyzer.tool";
@@ -27,22 +28,21 @@ const tools = new Map<string, ToolDefinition>();
 tools.set(listFilesTool.name, listFilesTool);
 tools.set(readFileTool.name, readFileTool);
 tools.set(searchCodeTool.name, searchCodeTool);
+
 // Testing tools
 tools.set(runTestsTool.name, runTestsTool);
+tools.set(analyzeTestFailureTool.name, analyzeTestFailureTool);
 
 // File editing tools
 tools.set(previewFileEditTool.name, previewFileEditTool);
 tools.set(applyFileEditTool.name, applyFileEditTool);
+tools.set(proposeFileEditTool.name, proposeFileEditTool);
 
 // Repository intelligence tools
 tools.set(projectAnalyzerTool.name, projectAnalyzerTool);
-tools.set(applyFileEditTool.name, applyFileEditTool);
 tools.set(dependencyAnalyzerTool.name, dependencyAnalyzerTool);
-tools.set(proposeFileEditTool.name, proposeFileEditTool);
 tools.set(entryPointAnalyzerTool.name, entryPointAnalyzerTool);
 tools.set(importExportAnalyzerTool.name, importExportAnalyzerTool);
-
-// Composite repository analyzer
 tools.set(repositoryAnalyzerTool.name, repositoryAnalyzerTool);
 
 export async function executeTool(
