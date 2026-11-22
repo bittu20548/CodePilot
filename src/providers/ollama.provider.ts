@@ -4,6 +4,7 @@ import {
   LLMProvider,
   ChatMessage,
   ChatResult,
+  ChatOptions,
 } from "./llm.provider";
 
 interface OllamaChunk {
@@ -14,34 +15,33 @@ interface OllamaChunk {
 }
 
 export class OllamaProvider implements LLMProvider {
+  async chat(
+    messages: ChatMessage[],
+    options: ChatOptions = {}
+  ): Promise<ChatResult> {
+    const {
+      format = "json",
+      temperature = 0.1,
+      numPredict = 256,
+    } = options;
 
-  // ------------------------------------------
-  // NORMAL CHAT
-  // ------------------------------------------
-
-  async chat(messages: ChatMessage[]): Promise<ChatResult> {
     const response = await fetch(
       `${env.OLLAMA_BASE_URL}/api/chat`,
       {
         method: "POST",
-
         headers: {
           "Content-Type": "application/json",
         },
-
         body: JSON.stringify({
           model: env.OLLAMA_MODEL,
           messages,
           stream: false,
-
-          format: "json",
-
+          ...(format === "json" ? { format: "json" } : {}),
           options: {
-            temperature: 0.1,
-            num_predict: 256,
+            temperature,
+            num_predict: numPredict,
           },
         }),
-
         signal: AbortSignal.timeout(180000),
       }
     );
@@ -65,35 +65,26 @@ export class OllamaProvider implements LLMProvider {
     };
   }
 
-  // ------------------------------------------
-  // STREAMING CHAT
-  // ------------------------------------------
-
   async *stream(
     messages: ChatMessage[],
     signal?: AbortSignal
   ): AsyncGenerator<string> {
-
     const response = await fetch(
       `${env.OLLAMA_BASE_URL}/api/chat`,
       {
         method: "POST",
-
         headers: {
           "Content-Type": "application/json",
         },
-
         body: JSON.stringify({
           model: env.OLLAMA_MODEL,
           messages,
           stream: true,
-
           options: {
             temperature: 0.1,
             num_predict: 256,
           },
         }),
-
         signal: signal ?? AbortSignal.timeout(180000),
       }
     );
@@ -157,7 +148,6 @@ export class OllamaProvider implements LLMProvider {
           yield chunk.message.content;
         }
       }
-
     } finally {
       reader.releaseLock();
     }

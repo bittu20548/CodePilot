@@ -87,5 +87,9 @@ registerToolRoute(
   "apply_file_edit",
   "File edit failed"
 );
-
+registerToolRoute(
+  "/propose-file-edit",
+  "propose_file_edit",
+  "AI file edit proposal failed"
+);
 export default router;

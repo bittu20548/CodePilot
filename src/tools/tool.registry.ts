@@ -3,7 +3,8 @@ import { readFileTool } from "./read-file.tool";
 import { searchCodeTool } from "./search-code.tool";
 import { previewFileEditTool } from "./preview-file-edit.tool";
 import { applyFileEditTool } from "./apply-file-edit.tool";
-
+//import { applyFileEditTool } from "./apply-file-edit.tool";
+import { proposeFileEditTool } from "./propose-file-edit.tool";
 import { projectAnalyzerTool } from "./project-analyzer.tool";
 import { dependencyAnalyzerTool } from "./dependency-analyzer.tool";
 import { entryPointAnalyzerTool } from "./entry-point-analyzer.tool";
@@ -32,7 +33,9 @@ tools.set(applyFileEditTool.name, applyFileEditTool);
 
 // Repository intelligence tools
 tools.set(projectAnalyzerTool.name, projectAnalyzerTool);
+tools.set(applyFileEditTool.name, applyFileEditTool);
 tools.set(dependencyAnalyzerTool.name, dependencyAnalyzerTool);
+tools.set(proposeFileEditTool.name, proposeFileEditTool);
 tools.set(entryPointAnalyzerTool.name, entryPointAnalyzerTool);
 tools.set(importExportAnalyzerTool.name, importExportAnalyzerTool);
 
