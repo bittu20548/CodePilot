@@ -1,5 +1,8 @@
 {
   "name": "demo-project",
   "version": "1.0.0",
-  "description": "A sample project for testing CodePilot"
+  "description": "A sample project for testing CodePilot",
+  "scripts": {
+    "test": "node --test"
+  }
 }

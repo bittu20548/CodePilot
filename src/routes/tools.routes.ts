@@ -38,6 +38,11 @@ registerToolRoute(
   "analyze_project",
   "Project analysis failed"
 );
+registerToolRoute(
+  "/run-tests",
+  "run_tests",
+  "Test execution failed"
+);
 
 registerToolRoute(
   "/analyze-dependencies",

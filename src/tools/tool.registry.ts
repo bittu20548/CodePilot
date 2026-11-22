@@ -4,6 +4,7 @@ import { searchCodeTool } from "./search-code.tool";
 import { previewFileEditTool } from "./preview-file-edit.tool";
 import { applyFileEditTool } from "./apply-file-edit.tool";
 //import { applyFileEditTool } from "./apply-file-edit.tool";
+import { runTestsTool } from "./run-tests.tool";
 import { proposeFileEditTool } from "./propose-file-edit.tool";
 import { projectAnalyzerTool } from "./project-analyzer.tool";
 import { dependencyAnalyzerTool } from "./dependency-analyzer.tool";
@@ -26,6 +27,8 @@ const tools = new Map<string, ToolDefinition>();
 tools.set(listFilesTool.name, listFilesTool);
 tools.set(readFileTool.name, readFileTool);
 tools.set(searchCodeTool.name, searchCodeTool);
+// Testing tools
+tools.set(runTestsTool.name, runTestsTool);
 
 // File editing tools
 tools.set(previewFileEditTool.name, previewFileEditTool);

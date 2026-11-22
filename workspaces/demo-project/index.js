@@ -13,4 +13,4 @@ function divide(a, b) {
 }
 
 console.log(add(10, 20));
-console.log(getAllUsers());
+console.log(getAllUsers());// Manual change for stale hash test
