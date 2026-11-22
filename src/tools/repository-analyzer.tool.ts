@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { buildDependencyGraph } from "../analysis/dependency-graph";
 import { analyzeImpact } from "../analysis/impact-analyzer";
+import { analyzeSymbolImpact } from "../analysis/symbol-impact-analyzer";
 import { resolveWorkspacePath } from "../security/workspace";
 import { projectAnalyzerTool } from "./project-analyzer.tool";
 import { dependencyAnalyzerTool } from "./dependency-analyzer.tool";
@@ -11,6 +12,7 @@ import { importExportAnalyzerTool } from "./import-export-analyzer.tool";
 const schema = z.object({
   path: z.string().min(1).max(500),
   targetFile: z.string().min(1).max(500).optional(),
+  targetSymbol: z.string().min(1).max(200).optional(),
 });
 
 type Data = Record<string, any>;
@@ -64,7 +66,8 @@ function buildRepositoryContext(
   entryPoints: Data | undefined,
   imports: Data | undefined,
   dependencyGraph: Data | null,
-  impactAnalysis: Data | null
+  impactAnalysis: Data | null,
+  symbolImpactAnalysis: Data | null
 ): string {
   const lines: string[] = [];
 
@@ -239,9 +242,11 @@ function buildRepositoryContext(
     lines.push(
       `Total nodes: ${dependencyGraph.summary.totalNodes}`
     );
+
     lines.push(
       `Total edges: ${dependencyGraph.summary.totalEdges}`
     );
+
     lines.push(
       `Isolated files: ${dependencyGraph.summary.isolatedFiles}`
     );
@@ -256,7 +261,7 @@ function buildRepositoryContext(
   }
 
   lines.push("");
-  lines.push("## Impact Analysis");
+  lines.push("## File Impact Analysis");
 
   if (impactAnalysis) {
     lines.push(`Target file: ${impactAnalysis.targetFile}`);
@@ -274,7 +279,56 @@ function buildRepositoryContext(
       `Total affected files: ${impactAnalysis.summary.totalAffected}`
     );
   } else {
-    lines.push("Impact analysis could not be generated.");
+    lines.push("File impact analysis could not be generated.");
+  }
+
+  lines.push("");
+  lines.push("## Symbol Impact Analysis");
+
+  if (symbolImpactAnalysis) {
+    lines.push(
+      `Target symbol: ${symbolImpactAnalysis.target.name}`
+    );
+
+    lines.push(
+      `Target file: ${symbolImpactAnalysis.target.file}`
+    );
+
+    lines.push(
+      `Target found: ${symbolImpactAnalysis.summary.targetFound}`
+    );
+
+    lines.push(
+      `Total affected symbols: ${symbolImpactAnalysis.summary.totalAffectedSymbols}`
+    );
+
+    lines.push(
+      `Total affected files: ${symbolImpactAnalysis.summary.totalAffectedFiles}`
+    );
+
+    lines.push(
+      `Maximum dependency depth: ${symbolImpactAnalysis.summary.maxDepth}`
+    );
+
+    lines.push("");
+    lines.push("Affected symbols:");
+
+    for (const symbol of symbolImpactAnalysis.affectedSymbols) {
+      lines.push(
+        `- ${symbol.file}:${symbol.name} (depth: ${symbol.depth})`
+      );
+    }
+
+    lines.push("");
+    lines.push("Affected files:");
+
+    for (const file of symbolImpactAnalysis.affectedFiles) {
+      lines.push(`- ${file}`);
+    }
+  } else {
+    lines.push(
+      "Symbol impact analysis was not requested or could not be generated."
+    );
   }
 
   lines.push("");
@@ -293,6 +347,10 @@ function buildRepositoryContext(
   );
 
   lines.push(
+    "- Symbol impact analysis only considers dependencies represented in the symbol graph."
+  );
+
+  lines.push(
     "- This analysis does not execute repository code."
   );
 
@@ -303,7 +361,7 @@ export const repositoryAnalyzerTool = {
   name: "analyze_repository",
 
   description:
-    "Analyze an entire repository by combining project structure, dependencies, entry points, imports, exports, dependency graphs and file impact analysis.",
+    "Analyze an entire repository by combining project structure, dependencies, entry points, imports, exports, dependency graphs, file impact analysis and symbol-level impact analysis.",
 
   schema,
 
@@ -311,30 +369,32 @@ export const repositoryAnalyzerTool = {
     const {
       path: projectPath,
       targetFile = "user.js",
+      targetSymbol,
     } = schema.parse(input);
+
     // Reject absolute paths before combining them with the project path.
-if (
-  targetFile.startsWith("/") ||
-  targetFile.startsWith("\\") ||
-  /^[A-Za-z]:[\\/]/.test(targetFile)
-) {
-  throw new Error("Invalid target file path");
-}
+    if (
+      targetFile.startsWith("/") ||
+      targetFile.startsWith("\\") ||
+      /^[A-Za-z]:[\\/]/.test(targetFile)
+    ) {
+      throw new Error("Invalid target file path");
+    }
 
-// Validate the target path using the existing workspace security utility.
-// ENOENT is allowed so that unknown files can still return exists: false.
-try {
-  await resolveWorkspacePath(`${projectPath}/${targetFile}`);
-} catch (error) {
-  const errorCode =
-    typeof error === "object" && error !== null && "code" in error
-      ? error.code
-      : undefined;
+    // Validate the target path using the existing workspace security utility.
+    // ENOENT is allowed so that unknown files can still return exists: false.
+    try {
+      await resolveWorkspacePath(`${projectPath}/${targetFile}`);
+    } catch (error) {
+      const errorCode =
+        typeof error === "object" && error !== null && "code" in error
+          ? error.code
+          : undefined;
 
-  if (errorCode !== "ENOENT") {
-    throw error;
-  }
-}
+      if (errorCode !== "ENOENT") {
+        throw error;
+      }
+    }
 
     const [
       structureResult,
@@ -378,9 +438,23 @@ try {
           })
         : null;
 
+    // Existing file-level impact analysis.
     const impactAnalysis = dependencyGraph
       ? analyzeImpact(dependencyGraph, targetFile)
       : null;
+
+    // New symbol-level impact analysis.
+    const symbolGraph =
+      imports?.symbolAnalysis?.dependencyGraph ?? null;
+
+    const symbolImpactAnalysis =
+      symbolGraph && targetSymbol
+        ? analyzeSymbolImpact(
+            symbolGraph,
+            targetFile,
+            targetSymbol
+          )
+        : null;
 
     const repositoryContext = buildRepositoryContext(
       structure,
@@ -388,7 +462,8 @@ try {
       entryPoints,
       imports,
       dependencyGraph,
-      impactAnalysis
+      impactAnalysis,
+      symbolImpactAnalysis
     );
 
     return {
@@ -421,6 +496,7 @@ try {
         ...results,
         dependencyGraph,
         impactAnalysis,
+        symbolImpactAnalysis,
       },
 
       repositoryContext,
