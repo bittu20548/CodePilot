@@ -2,6 +2,7 @@ import { z } from "zod";
 import { readWorkspaceFile } from "../security/workspace";
 import { OllamaProvider } from "../providers/ollama.provider";
 import { previewFileEditTool } from "./preview-file-edit.tool";
+import { createPendingProposal } from "./pending-proposal.store";
 
 const proposeFileEditSchema = z.object({
   path: z.string().min(1).max(500),
@@ -144,7 +145,29 @@ ${originalContent}
       content: proposedContent,
     });
 
+    const previewData = preview as {
+      changed?: boolean;
+      originalHash?: string;
+    };
+
+    if (
+      previewData.changed !== true ||
+      typeof previewData.originalHash !== "string"
+    ) {
+      throw new Error(
+        "No valid file change was generated. No pending proposal was created."
+      );
+    }
+
+    const pending = createPendingProposal({
+      path,
+      proposedContent,
+      originalHash: previewData.originalHash,
+    });
+
     return {
+      proposalId: pending.proposalId,
+      expiresAt: pending.expiresAt,
       path,
       instruction,
       model: result.model,
