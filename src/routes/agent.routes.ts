@@ -48,6 +48,15 @@ const AGENT_TOOLS = [
       path: "Workspace-relative file path.",
     },
   },
+  {
+    name: "propose_file_edit",
+    description:
+      "Generate a proposed code edit and preview its diff. Never modifies the original file.",
+    parameters: {
+      path: "Workspace-relative file path, including workspace prefix.",
+      instruction: "Detailed instruction describing the requested code change.",
+    },
+  },
 ] as const;
 
 type AgentAction =
@@ -171,7 +180,47 @@ function validateToolPath(
   }
 }
 
+function isCodeChangeRequest(message: string): boolean {
+  return /\b(add|create|implement|modify|change|update|edit|refactor|fix|remove|delete|rename|replace)\b/i.test(
+    message
+  );
+}
+
+function extractTargetFilePath(
+  message: string,
+  workspace: string
+): string | null {
+  const candidates =
+    message.match(
+      /\b[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9]+\b/g
+    ) ?? [];
+
+  const workspacePath = candidates.find(
+    (candidate) =>
+      candidate === workspace ||
+      candidate.startsWith(workspace + "/")
+  );
+
+  if (workspacePath) {
+    return workspacePath;
+  }
+
+  const relativePath = candidates.find(
+    (candidate) => candidate.includes("/")
+  ) ?? candidates.at(-1);
+
+  if (!relativePath || relativePath.startsWith("/")) {
+    return null;
+  }
+
+  return `${workspace}/${relativePath}`;
+}
+
 function requiresSourceInspection(message: string): boolean {
+  if (isCodeChangeRequest(message)) {
+    return false;
+  }
+
   return /\b(implementation|implement|comments?|documented|documentation|explain|function|method|class|logic|behavior|behaviour|how does|how .* work|inspect|complete source)\b/i.test(
     message
   );
@@ -498,6 +547,7 @@ router.post("/", async (req, res) => {
 
     await resolveWorkspacePath(workspace);
 
+    const codeChangeRequested = isCodeChangeRequest(message);
     const inspectionRequired = requiresSourceInspection(message);
 
     const observations: ToolObservation[] = [];
@@ -506,7 +556,54 @@ router.post("/", async (req, res) => {
     let finalAnswer = "";
     let model = "deterministic-source-inspector";
 
-    if (inspectionRequired) {
+    if (codeChangeRequested) {
+      const targetPath = extractTargetFilePath(message, workspace);
+
+      if (!targetPath) {
+        finalAnswer =
+          "I can prepare a code-change proposal, but I could not identify the target file. Please include its file path in your request.";
+      } else {
+        const proposalObservation = await runTool(
+          "propose_file_edit",
+          {
+            path: targetPath,
+            instruction: message,
+          },
+          workspace
+        );
+
+        observations.push(proposalObservation);
+
+        if (proposalObservation.error) {
+          finalAnswer =
+            `Could not prepare the proposed edit: ${proposalObservation.error}`;
+        } else {
+          toolsUsed.push("propose_file_edit");
+
+          const proposal = proposalObservation.result as {
+            path?: string;
+            message?: string;
+            applied?: boolean;
+            preview?: {
+              diff?: string;
+            };
+          };
+
+          finalAnswer = [
+            proposal.message ??
+              `Prepared a proposed edit for ${proposal.path ?? targetPath}.`,
+            proposal.preview?.diff
+              ? `Preview diff:\n${proposal.preview.diff}`
+              : "",
+            proposal.applied === false
+              ? "The original file has not been modified. Explicit approval is required before applying this change."
+              : "",
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+        }
+      }
+    } else if (inspectionRequired) {
       const query =
         extractSearchQuery(message) ?? message.slice(0, 200);
 
@@ -606,6 +703,10 @@ Rules:
 6. Never claim that files were modified or tests executed.
 7. Do not repeat the same tool with identical input.
 8. Maximum five tool calls.
+9. When the user requests a code change, use propose_file_edit.
+10. For propose_file_edit, provide the complete workspace-relative file path, including the workspace prefix, and a clear instruction.
+11. A proposal is NOT an applied change. Clearly tell the user that approval is required.
+12. Never attempt to apply file edits. No apply tool is available to you.
 
 Return exactly one JSON object.
 
