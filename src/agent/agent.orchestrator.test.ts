@@ -99,6 +99,7 @@ test("executes no more than five tool calls", async () => {
   assert.equal(result.observations.length, 5);
   assert.equal(result.toolsUsed.length, 5);
   assert.equal(llmCalls, 6);
+
   assert.equal(
     result.finalAnswer,
     "Synthesis completed after five tool calls."
@@ -184,6 +185,7 @@ test("requires successful tool evidence before accepting a final answer", async 
     llm: {
       chat: async () => {
         llmCalls++;
+
         const response = responses.shift();
 
         if (!response) {
@@ -211,16 +213,22 @@ test("requires successful tool evidence before accepting a final answer", async 
 
     prepareToolResult: (_tool, value) => value,
     serializeObservation: JSON.stringify,
+
     buildSynthesisMessages: () => {
       throw new Error("Synthesis should not run");
     },
+
     validateFinalAnswer: (content) => content,
   });
 
   assert.equal(llmCalls, 3);
   assert.equal(toolCalls, 1);
   assert.equal(result.observations.length, 1);
-  assert.equal(result.finalAnswer, "Verified workspace overview.");
+
+  assert.equal(
+    result.finalAnswer,
+    "Verified workspace overview."
+  );
 });
 
 test("returns a safe fallback when all tool calls fail", async () => {
@@ -256,9 +264,11 @@ test("returns a safe fallback when all tool calls fail", async () => {
 
     prepareToolResult: (_tool, value) => value,
     serializeObservation: JSON.stringify,
+
     buildSynthesisMessages: () => {
       throw new Error("Synthesis must not run without evidence");
     },
+
     validateFinalAnswer: (content) => content,
   });
 
@@ -297,6 +307,7 @@ test("does not execute an identical tool action twice", async () => {
     llm: {
       chat: async () => {
         llmCalls++;
+
         const response = responses.shift();
 
         if (!response) {
@@ -324,14 +335,91 @@ test("does not execute an identical tool action twice", async () => {
 
     prepareToolResult: (_tool, value) => value,
     serializeObservation: JSON.stringify,
+
     buildSynthesisMessages: () => {
       throw new Error("Synthesis should not run");
     },
+
     validateFinalAnswer: (content) => content,
   });
 
   assert.equal(llmCalls, 3);
   assert.equal(toolCalls, 1);
   assert.equal(result.observations.length, 1);
-  assert.equal(result.finalAnswer, "Workspace inspected successfully.");
+
+  assert.equal(
+    result.finalAnswer,
+    "Workspace inspected successfully."
+  );
+});
+
+test("records a timeout when a tool takes too long", async () => {
+  let llmCalls = 0;
+
+  const result = await runAgentLoop({
+    llm: {
+      chat: async () => {
+        llmCalls++;
+
+        if (llmCalls === 1) {
+          return {
+            model: "fake-model",
+            content: JSON.stringify({
+              action: "tool",
+              tool: "list_files",
+              input: { path: "demo-project" },
+            }),
+          };
+        }
+
+        return {
+          model: "fake-model",
+          content: JSON.stringify({
+            action: "final",
+            answer: "The tool timed out.",
+          }),
+        };
+      },
+    },
+
+    conversation: [],
+    message: "Inspect the workspace",
+    workspace: "demo-project",
+    requireToolCall: false,
+    toolTimeoutMs: 10,
+
+    runTool: async (tool, input) => {
+      await new Promise((resolve) =>
+        setTimeout(resolve, 100)
+      );
+
+      return {
+        tool,
+        input,
+        result: { files: ["index.js"] },
+      };
+    },
+
+    prepareToolResult: (_tool, value) => value,
+    serializeObservation: JSON.stringify,
+
+    buildSynthesisMessages: () => [
+      {
+        role: "user",
+        content: "Summarize",
+      },
+    ],
+
+    validateFinalAnswer: (content) => content,
+  });
+
+  assert.equal(result.observations.length, 1);
+
+  assert.match(
+    result.observations[0].error ?? "",
+    /timed out after 10 ms/
+  );
+
+  assert.equal(result.toolsUsed.length, 0);
+  assert.equal(result.finalAnswer, "The tool timed out.");
 });

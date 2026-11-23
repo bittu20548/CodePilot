@@ -16,6 +16,7 @@ interface AgentOrchestratorOptions {
   message: string;
   workspace: string;
   requireToolCall?: boolean;
+  toolTimeoutMs?: number;
 
   runTool: (
     tool: string,
@@ -45,6 +46,32 @@ export interface AgentOrchestratorResult {
   toolsUsed: string[];
 }
 
+export const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
+
+async function withTimeout<T>(
+  operation: Promise<T>,
+  timeoutMs: number
+): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<T>((_, reject) => {
+        timeout = setTimeout(() => {
+          reject(
+            new Error(`Tool execution timed out after ${timeoutMs} ms`)
+          );
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timeout) {
+      clearTimeout(timeout);
+    }
+  }
+}
+
 export async function runAgentLoop(
   options: AgentOrchestratorOptions
 ): Promise<AgentOrchestratorResult> {
@@ -54,6 +81,7 @@ export async function runAgentLoop(
     message,
     workspace,
     requireToolCall = false,
+    toolTimeoutMs = DEFAULT_TOOL_TIMEOUT_MS,
     runTool,
     prepareToolResult,
     serializeObservation,
@@ -117,10 +145,23 @@ Use existing observations to provide a final answer.
 
     executedActions.add(actionKey);
 
-    const observation = await runTool(
-      action.tool,
-      action.input
-    );
+    let observation: ToolObservation;
+
+    try {
+      observation = await withTimeout(
+        runTool(action.tool, action.input),
+        toolTimeoutMs
+      );
+    } catch (error) {
+      observation = {
+        tool: action.tool,
+        input: action.input,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Unknown tool execution error",
+      };
+    }
 
     observations.push(observation);
 
