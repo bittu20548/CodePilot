@@ -19,6 +19,11 @@ import { OllamaProvider } from "../providers/ollama.provider";
 import { executeTool } from "../tools/tool.registry";
 import { resolveWorkspacePath } from "../security/workspace";
 import type { ChatMessage } from "../providers/llm.provider";
+import {
+  createConversation,
+  getConversationHistory,
+  saveMessage,
+} from "../services/conversation.service";
 
 const router = Router();
 const llm = new OllamaProvider();
@@ -36,6 +41,7 @@ interface ToolObservation {
 const requestSchema = z.object({
   message: z.string().trim().min(1).max(10000),
   workspace: z.string().trim().min(1).max(300).default("demo-project"),
+  conversationId: z.string().uuid().optional(),
 });
 
 const AGENT_TOOLS = [
@@ -444,9 +450,34 @@ router.post("/", async (req, res) => {
       });
     }
 
-    const { message, workspace } = validation.data;
+    const { message, workspace, conversationId: requestedConversationId } =
+      validation.data;
 
     await resolveWorkspacePath(workspace);
+
+    const activeConversation = requestedConversationId
+      ? { id: requestedConversationId }
+      : await createConversation(workspace, message.slice(0, 100));
+
+    const previousMessages = await getConversationHistory(
+      activeConversation.id,
+      workspace,
+      20
+    );
+
+    await saveMessage(
+      activeConversation.id,
+      workspace,
+      "user",
+      message
+    );
+
+    const conversationHistory: ChatMessage[] = previousMessages.map(
+      (item) => ({
+        role: item.role,
+        content: item.content,
+      })
+    );
 
     const semanticSearchRequested =
       /\b(semantic search|vector search|search semantically|semantic_search)\b/i.test(message);
@@ -673,6 +704,7 @@ Final format:
           role: "system",
           content: systemPrompt,
         },
+        ...conversationHistory,
         {
           role: "user",
           content: `
@@ -707,12 +739,20 @@ ${workspace}
       toolsUsed.push(...agentResult.toolsUsed);
     }
 
+    await saveMessage(
+      activeConversation.id,
+      workspace,
+      "assistant",
+      finalAnswer
+    );
+
     return res.json({
       success: true,
       data: {
         answer: finalAnswer,
         model,
         workspace,
+        conversationId: activeConversation.id,
         toolsUsed,
         toolCalls: observations.length,
         maxToolCalls: MAX_TOOL_CALLS,
