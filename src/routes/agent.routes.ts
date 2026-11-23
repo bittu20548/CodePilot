@@ -5,6 +5,7 @@ import {
 } from "../analysis/javascript-analyzer";
 import { Router } from "express";
 import { inspectSemanticSearchResult } from "../agent/semantic-search.utils";
+import { resolveConversationContext } from "../agent/conversation-context.utils";
 import {
   ALLOWED_TOOLS,
   validateToolPath,
@@ -88,6 +89,14 @@ const AGENT_TOOLS = [
 ] as const;
 
 function isCodeChangeRequest(message: string): boolean {
+  const explanationRequest =
+    /\b(explain|describe|what does|how does|what is|tell me about)\b/i.test(message) &&
+    /\b(function|method|class|code|implementation|logic)\b/i.test(message);
+
+  if (explanationRequest) {
+    return false;
+  }
+
   return /\b(add|create|implement|modify|change|update|edit|refactor|fix|remove|delete|rename|replace)\b/i.test(
     message
   );
@@ -121,6 +130,14 @@ function extractTargetFilePath(
   }
 
   return `${workspace}/${relativePath}`;
+}
+
+function extractMentionedFilePath(message: string): string | null {
+  const match = message.match(
+    /(?:^|[\s"'`])((?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+\.(?:js|jsx|ts|tsx|mjs|cjs|py|java|go|rs|php))\b/i
+  );
+
+  return match?.[1] ?? null;
 }
 
 function requiresSourceInspection(message: string): boolean {
@@ -167,7 +184,8 @@ function extractSearchQuery(message: string): string | null {
 
 function findDefinitionPath(
   result: unknown,
-  query: unknown
+  query: unknown,
+  preferredFile?: string | null
 ): string | null {
   if (
     typeof result !== "object" ||
@@ -205,6 +223,8 @@ function findDefinitionPath(
     ].join("|")
   );
 
+  let firstMatchingFile: string | null = null;
+
   for (const item of result.results) {
     if (
       typeof item === "object" &&
@@ -212,15 +232,24 @@ function findDefinitionPath(
       "file" in item &&
       "content" in item &&
       typeof item.file === "string" &&
-      typeof item.content === "string"
+      typeof item.content === "string" &&
+      declarationPattern.test(item.content)
     ) {
-      if (declarationPattern.test(item.content)) {
+      firstMatchingFile ??= item.file;
+
+      if (
+        preferredFile &&
+        (
+          item.file === preferredFile ||
+          item.file.endsWith("/" + preferredFile)
+        )
+      ) {
         return item.file;
       }
     }
   }
 
-  return null;
+  return firstMatchingFile;
 }
 
 function prepareToolResult(
@@ -356,7 +385,8 @@ function validateFinalAnswer(content: string): string {
 function buildSynthesisMessages(
   message: string,
   workspace: string,
-  observations: ToolObservation[]
+  observations: ToolObservation[],
+  history: ChatMessage[] = []
 ): ChatMessage[] {
   const evidence = observations.map((item) => ({
     tool: item.tool,
@@ -392,7 +422,10 @@ Aim for fewer than 200 words.
     {
       role: "user",
       content: `
-DEVELOPER TASK:
+PREVIOUS CONVERSATION:
+${JSON.stringify(history, null, 2)}
+
+CURRENT DEVELOPER TASK:
 ${message}
 
 WORKSPACE:
@@ -479,13 +512,18 @@ router.post("/", async (req, res) => {
       })
     );
 
+    const contextualMessage = resolveConversationContext(
+      message,
+      conversationHistory
+    );
+
     const semanticSearchRequested =
-      /\b(semantic search|vector search|search semantically|semantic_search)\b/i.test(message);
+      /\b(semantic search|vector search|search semantically|semantic_search)\b/i.test(contextualMessage);
 
     const codeChangeRequested =
-      !semanticSearchRequested && isCodeChangeRequest(message);
+      !semanticSearchRequested && isCodeChangeRequest(contextualMessage);
 
-    const inspectionRequired = requiresSourceInspection(message);
+    const inspectionRequired = requiresSourceInspection(contextualMessage);
 
     const observations: ToolObservation[] = [];
     const toolsUsed: string[] = [];
@@ -494,7 +532,7 @@ router.post("/", async (req, res) => {
     let model = "deterministic-source-inspector";
 
     if (codeChangeRequested) {
-      const targetPath = extractTargetFilePath(message, workspace);
+      const targetPath = extractTargetFilePath(contextualMessage, workspace);
 
       if (!targetPath) {
         finalAnswer =
@@ -504,7 +542,7 @@ router.post("/", async (req, res) => {
           "propose_file_edit",
           {
             path: targetPath,
-            instruction: message,
+            instruction: contextualMessage,
           },
           workspace
         );
@@ -545,7 +583,7 @@ router.post("/", async (req, res) => {
         "semantic_search",
         {
           path: workspace,
-          query: message,
+          query: contextualMessage,
         },
         workspace
       );
@@ -568,7 +606,12 @@ router.post("/", async (req, res) => {
           model = "semantic-search";
         } else {
           const synthesis = await llm.chat(
-            buildSynthesisMessages(message, workspace, observations),
+            buildSynthesisMessages(
+              message,
+              workspace,
+              observations,
+              conversationHistory
+            ),
             { format: "text" }
           );
 
@@ -578,7 +621,7 @@ router.post("/", async (req, res) => {
       }
     } else if (inspectionRequired) {
       const query =
-        extractSearchQuery(message) ?? message.slice(0, 200);
+        extractSearchQuery(contextualMessage) ?? contextualMessage.slice(0, 200);
 
       const searchObservation = await runTool(
         "search_code",
@@ -600,7 +643,8 @@ router.post("/", async (req, res) => {
         ? null
         : findDefinitionPath(
             searchObservation.result,
-            query
+            query,
+            extractMentionedFilePath(contextualMessage)
           );
 
       if (!definitionPath) {
