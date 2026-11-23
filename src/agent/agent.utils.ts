@@ -16,6 +16,7 @@ export const ALLOWED_TOOLS = new Set<string>([
   "search_code",
   "read_file",
   "propose_file_edit",
+  "semantic_search",
 ]);
 
 export function parseAgentAction(content: string): AgentAction {

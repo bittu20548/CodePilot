@@ -1,47 +1,19 @@
-
 import { Router } from "express";
 import { z } from "zod";
-import path from "node:path";
 
-import { repositoryAnalyzerTool } from "../tools/repository-analyzer.tool";
 import { OllamaProvider } from "../providers/ollama.provider";
-import { OllamaEmbeddingProvider } from "../providers/ollama-embedding.provider";
-
-import { PostgresVectorStore } from "../retrieval/postgres-vector-store";
-import { chunkCode } from "../retrieval/code-chunker";
-import { readWorkspaceFile } from "../security/workspace";
+import { searchRepository } from "../retrieval/repository-retrieval.service";
 
 import type { ChatMessage } from "../providers/llm.provider";
 
 const router = Router();
 
 const ollamaProvider = new OllamaProvider();
-const embeddingProvider = new OllamaEmbeddingProvider();
-
-const vectorStore = new PostgresVectorStore(embeddingProvider);
 
 const askSchema = z.object({
   message: z.string().trim().min(1).max(5000),
   workspace: z.string().trim().min(1).max(300).default("demo-project"),
 });
-
-interface RepositoryAnalysis {
-  status?: string;
-  repositoryContext?: string;
-  analysis?: {
-    structure?: {
-      data?: {
-        files?: string[];
-      };
-    };
-  };
-}
-
-const ALLOWED_EXTENSIONS = new Set([
-  ".js", ".jsx", ".mjs", ".cjs",
-  ".ts", ".tsx", ".mts", ".cts",
-  ".py", ".java", ".go", ".rs", ".php",
-]);
 
 function extractAnswer(content: string): string {
   try {
@@ -74,140 +46,15 @@ router.post("/ask", async (req, res) => {
 
     const { message, workspace } = validation.data;
 
-    // 2. Analyze repository.
-    const analysis = await repositoryAnalyzerTool.execute({
-      path: workspace,
-    }) as RepositoryAnalysis;
-
-    const files =
-      analysis.analysis?.structure?.data?.files;
-
-    if (!Array.isArray(files)) {
-      return res.status(500).json({
-        success: false,
-        message: "Repository scan did not return a valid file list",
-        workspace,
-      });
-    }
-
-    const repositoryContext =
-      analysis.repositoryContext ??
-      "Repository analysis context is unavailable.";
-
-    // 3. Select supported source files.
-    const sourceFiles = [
-      ...new Set(
-        files.filter((file) =>
-          ALLOWED_EXTENSIONS.has(
-            path.extname(file).toLowerCase()
-          )
-        )
-      ),
-    ];
-
-    // 4. Track indexing results.
-    const indexedFiles: string[] = [];
-    const skippedFiles: string[] = [];
-
-    const failedFiles: Array<{
-      file: string;
-      error: string;
-    }> = [];
-
-    let totalChunks = 0;
-
-    // 5. Index source files.
-    for (const file of sourceFiles) {
-      try {
-        const content = await readWorkspaceFile(
-          `${workspace}/${file}`
-        );
-
-        const chunks = chunkCode(content, file, {
-          maxLines: 40,
-          overlapLines: 5,
-        });
-
-        const result = await vectorStore.indexFile(
-          workspace,
-          file,
-          content,
-          chunks
-        );
-
-        if (result.status === "skipped") {
-          skippedFiles.push(file);
-        } else {
-          indexedFiles.push(file);
-        }
-
-        totalChunks += result.chunksIndexed;
-
-      } catch (error) {
-        failedFiles.push({
-          file,
-          error:
-            error instanceof Error
-              ? error.message
-              : "Unknown indexing error",
-        });
-      }
-    }
-
-    // 6. Determine whether cleanup is safe.
-    const processedFiles =
-      indexedFiles.length + skippedFiles.length;
-
-    const indexingComplete =
-      failedFiles.length === 0 &&
-      processedFiles === sourceFiles.length;
-
-    let deletedFiles = 0;
-
-    let cleanupStatus:
-      | "completed"
-      | "skipped-indexing-failed"
-      | "skipped-no-source-files" = "skipped-no-source-files";
-
-    // Never clean up after a partial indexing run.
-    if (sourceFiles.length > 0 && !indexingComplete) {
-      cleanupStatus = "skipped-indexing-failed";
-    }
-
-    // Remove stale records only after all source files succeed.
-    if (sourceFiles.length > 0 && indexingComplete) {
-      deletedFiles = await vectorStore.removeDeletedFiles(
-        workspace,
-        sourceFiles
-      );
-
-      cleanupStatus = "completed";
-    }
-
-    // 7. Check whether indexing produced usable results.
-    if (processedFiles === 0) {
-      return res.status(500).json({
-        success: false,
-        message: "No source files could be indexed",
-        workspace,
-        filesDiscovered: sourceFiles.length,
-        failedFiles,
-        cleanup: {
-          status: cleanupStatus,
-          deletedFiles,
-        },
-      });
-    }
-
-    // 8. Retrieve relevant chunks from PostgreSQL.
-    const searchResults = await vectorStore.search(
+    // 2. Index repository and retrieve relevant code.
+    const retrieval = await searchRepository(
       message,
       workspace,
       5
     );
 
-    // 9. Build source-code context.
-    const relevantCode = searchResults
+    // 3. Build source-code context.
+    const relevantCode = retrieval.results
       .map((item, index) => `
 SOURCE ${index + 1}
 File: ${item.filePath}
@@ -218,7 +65,7 @@ ${item.content}
 `)
       .join("\n");
 
-    // 10. Prepare LLM messages.
+    // 4. Prepare LLM messages.
     const systemPrompt = `
 You are CodePilot, an AI software engineering assistant.
 
@@ -245,7 +92,7 @@ WORKSPACE:
 ${workspace}
 
 REPOSITORY OVERVIEW:
-${repositoryContext}
+${retrieval.repositoryContext}
 
 RETRIEVED SOURCE CODE:
 ${relevantCode || "No relevant code chunks found."}
@@ -264,50 +111,45 @@ Answer using the available evidence.
       },
     ];
 
-    // 11. Generate answer using local LLM.
+    // 5. Generate answer using local LLM.
     const llmResult = await ollamaProvider.chat(messages);
 
     const answer = extractAnswer(llmResult.content);
 
-    // 12. Return final response.
+    // 6. Return response.
     return res.status(200).json({
       success: true,
       answer,
       model: llmResult.model,
       workspace,
-      repositoryStatus: analysis.status ?? "analyzed",
+      repositoryStatus: retrieval.repositoryStatus,
 
       retrieval: {
         method: "postgres-pgvector",
 
-        indexingStatus: indexingComplete
-          ? "completed"
-          : "partial",
+        indexingStatus: retrieval.indexing.status,
 
-        filesDiscovered: sourceFiles.length,
-        filesIndexed: indexedFiles.length,
-        filesSkipped: skippedFiles.length,
-        filesProcessed: processedFiles,
+        filesDiscovered: retrieval.indexing.filesDiscovered,
+        filesIndexed: retrieval.indexing.filesIndexed,
+        filesSkipped: retrieval.indexing.filesSkipped,
+        filesProcessed: retrieval.indexing.filesProcessed,
 
-        chunksIndexed: totalChunks,
-        relevantChunks: searchResults.length,
+        chunksIndexed: retrieval.indexing.chunksIndexed,
+        relevantChunks: retrieval.results.length,
 
-        cleanup: {
-          status: cleanupStatus,
-          deletedFiles,
-        },
+        cleanup: retrieval.indexing.cleanup,
 
         filesIncluded: [
           ...new Set(
-            searchResults.map((item) => item.filePath)
+            retrieval.results.map((item) => item.filePath)
           ),
         ],
 
-        indexedFiles,
-        skippedFiles,
-        failedFiles,
+        indexedFiles: retrieval.indexing.indexedFiles,
+        skippedFiles: retrieval.indexing.skippedFiles,
+        failedFiles: retrieval.indexing.failedFiles,
 
-        results: searchResults.map((item) => ({
+        results: retrieval.results.map((item) => ({
           filePath: item.filePath,
           startLine: item.startLine,
           endLine: item.endLine,

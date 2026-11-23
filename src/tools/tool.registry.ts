@@ -12,6 +12,7 @@ import { dependencyAnalyzerTool } from "./dependency-analyzer.tool";
 import { entryPointAnalyzerTool } from "./entry-point-analyzer.tool";
 import { importExportAnalyzerTool } from "./import-export-analyzer.tool";
 import { repositoryAnalyzerTool } from "./repository-analyzer.tool";
+import { semanticSearchTool } from "./semantic-search.tool";
 
 interface ToolDefinition {
   name: string;
@@ -44,6 +45,7 @@ tools.set(dependencyAnalyzerTool.name, dependencyAnalyzerTool);
 tools.set(entryPointAnalyzerTool.name, entryPointAnalyzerTool);
 tools.set(importExportAnalyzerTool.name, importExportAnalyzerTool);
 tools.set(repositoryAnalyzerTool.name, repositoryAnalyzerTool);
+tools.set(semanticSearchTool.name, semanticSearchTool);
 
 export async function executeTool(
   name: string,

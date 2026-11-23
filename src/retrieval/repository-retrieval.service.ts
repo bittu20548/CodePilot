@@ -142,7 +142,13 @@ export async function searchRepository(
   }
 
   if (processedFiles === 0) {
-    throw new Error("No source files could be indexed");
+    const details = failedFiles
+      .map(({ file, error }) => `${file}: ${error}`)
+      .join("; ");
+
+    throw new Error(
+      `No source files could be indexed. Failures: ${details || "No supported source files discovered."}`
+    );
   }
 
   // 5. Retrieve relevant code chunks.

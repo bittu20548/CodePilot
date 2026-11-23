@@ -312,9 +312,12 @@ export class PostgresVectorStore {
           ON r."id" = cf."repositoryId"
 
         WHERE
-          cc."embedding" IS NOT NULL
-          AND r."name" = ${workspace}
-          AND r."rootPath" = ${rootPath}
+  cc."embedding" IS NOT NULL
+  AND r."name" = ${workspace}
+  AND r."rootPath" = ${rootPath}
+  AND (
+    1 - (cc."embedding" <=> ${vectorLiteral}::vector)
+  ) >= 0.60
 
         ORDER BY
           cc."embedding" <=> ${vectorLiteral}::vector ASC

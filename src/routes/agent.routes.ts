@@ -4,6 +4,7 @@ import {
   buildFunctionAnalysisAnswer,
 } from "../analysis/javascript-analyzer";
 import { Router } from "express";
+import { inspectSemanticSearchResult } from "../agent/semantic-search.utils";
 import {
   ALLOWED_TOOLS,
   validateToolPath,
@@ -59,6 +60,14 @@ const AGENT_TOOLS = [
     description: "Read a source code file inside the selected workspace.",
     parameters: {
       path: "Workspace-relative file path.",
+    },
+  },
+  {
+    name: "semantic_search",
+    description: "Search the repository semantically using vector embeddings. Returns relevant source-code chunks with file paths and line numbers. Read-only.",
+    parameters: {
+      path: "Workspace-relative directory path, including workspace prefix.",
+      query: "Natural-language question or concept to search for.",
     },
   },
   {
@@ -439,7 +448,12 @@ router.post("/", async (req, res) => {
 
     await resolveWorkspacePath(workspace);
 
-    const codeChangeRequested = isCodeChangeRequest(message);
+    const semanticSearchRequested =
+      /\b(semantic search|vector search|search semantically|semantic_search)\b/i.test(message);
+
+    const codeChangeRequested =
+      !semanticSearchRequested && isCodeChangeRequest(message);
+
     const inspectionRequired = requiresSourceInspection(message);
 
     const observations: ToolObservation[] = [];
@@ -493,6 +507,42 @@ router.post("/", async (req, res) => {
           ]
             .filter(Boolean)
             .join("\n\n");
+        }
+      }
+    } else if (semanticSearchRequested) {
+      const semanticObservation = await runTool(
+        "semantic_search",
+        {
+          path: workspace,
+          query: message,
+        },
+        workspace
+      );
+
+      observations.push(semanticObservation);
+
+      if (semanticObservation.error) {
+        finalAnswer = `Semantic search failed: ${semanticObservation.error}`;
+      } else {
+        toolsUsed.push("semantic_search");
+
+        const searchResult = inspectSemanticSearchResult(
+          semanticObservation.result
+        );
+
+        if (!searchResult.hasRelevantResults) {
+          finalAnswer =
+            `Semantic search found no relevant code evidence in workspace "${workspace}". ` +
+            "Try a different search query or verify that the relevant files are included in this workspace.";
+          model = "semantic-search";
+        } else {
+          const synthesis = await llm.chat(
+            buildSynthesisMessages(message, workspace, observations),
+            { format: "text" }
+          );
+
+          finalAnswer = synthesis.content;
+          model = synthesis.model;
         }
       }
     } else if (inspectionRequired) {
