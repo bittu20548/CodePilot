@@ -177,6 +177,7 @@ export async function executeInDockerSandbox(
     "--rm",
     "--name", containerName,
     "--pull", "never",
+    "--log-driver", "none",
     "--network", "none",
     "--memory", "256m",
     "--memory-swap", "256m",
