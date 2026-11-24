@@ -8,6 +8,8 @@ import repositoryRoutes from "./routes/repository.routes";
 import { apiKeyMiddleware } from "./middleware/api-key.middleware";
 import { apiRateLimiter } from "./middleware/rate-limit.middleware";
 import { logger } from "./lib/logger";
+import { errorMiddleware } from "./middleware/error.middleware";
+import { notFoundMiddleware } from "./middleware/not-found.middleware";
 
 const app = express();
 
@@ -37,7 +39,7 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json());
+app.use(express.json({ limit: "1mb" }));
 
 // Protect application API routes.
 app.use("/api/v1/tools", apiKeyMiddleware, apiRateLimiter, toolsRoutes);
@@ -52,5 +54,11 @@ app.get("/api/v1/health", (_req, res) => {
     message: "CodePilot API is running",
   });
 });
+
+// Return consistent JSON for unknown endpoints.
+app.use(notFoundMiddleware);
+
+// Centralized error handling must be registered after all routes.
+app.use(errorMiddleware);
 
 export default app;
