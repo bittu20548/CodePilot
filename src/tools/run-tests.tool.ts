@@ -10,7 +10,13 @@ const schema = z.object({
 });
 
 const TIMEOUT_MS = 60_000;
+const FORCE_KILL_DELAY_MS = 5_000;
 const MAX_OUTPUT_SIZE = 100_000;
+
+export interface RunTestsOptions {
+  timeoutMs?: number;
+  forceKillDelayMs?: number;
+}
 
 export const runTestsTool = {
   name: "run_tests",
@@ -20,7 +26,7 @@ export const runTestsTool = {
 
   schema,
 
-  async execute(input: unknown) {
+  async execute(input: unknown, options: RunTestsOptions = {}) {
     const { path: projectPath } = schema.parse(input);
 
     const projectRoot =
@@ -126,27 +132,41 @@ export const runTestsTool = {
         stderr = appendOutput(stderr, chunk);
       });
 
+      let forceKillTimeout: ReturnType<typeof setTimeout> | undefined;
+
+      const killProcess = (signal: NodeJS.Signals) => {
+        if (process.platform !== "win32" && child.pid) {
+          try {
+            process.kill(-child.pid, signal);
+          } catch {
+            child.kill(signal);
+          }
+        } else {
+          child.kill(signal);
+        }
+      };
+
       const timeout = setTimeout(() => {
         timedOut = true;
 
-        if (process.platform !== "win32" && child.pid) {
-          try {
-            process.kill(-child.pid, "SIGTERM");
-          } catch {
-            child.kill("SIGTERM");
-          }
-        } else {
-          child.kill("SIGTERM");
-        }
-      }, TIMEOUT_MS);
+        // First request graceful shutdown.
+        killProcess("SIGTERM");
+
+        // Force termination if the process ignores SIGTERM.
+        forceKillTimeout = setTimeout(() => {
+          killProcess("SIGKILL");
+        }, options.forceKillDelayMs ?? FORCE_KILL_DELAY_MS);
+      }, options.timeoutMs ?? TIMEOUT_MS);
 
       child.on("error", (error) => {
         clearTimeout(timeout);
+        if (forceKillTimeout) clearTimeout(forceKillTimeout);
         reject(error);
       });
 
       child.on("close", (exitCode) => {
         clearTimeout(timeout);
+        if (forceKillTimeout) clearTimeout(forceKillTimeout);
 
         const passed =
           exitCode === 0 && !timedOut;
