@@ -1,0 +1,259 @@
+import { spawn } from "node:child_process";
+import path from "node:path";
+import fs from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { env } from "../config/env";
+
+const DEFAULT_TIMEOUT_MS = 60_000;
+const MAX_OUTPUT_SIZE = 100_000;
+const IMAGE = "node:22-alpine";
+
+export interface DockerExecutionOptions {
+  timeoutMs?: number;
+  stopTimeoutSeconds?: number;
+}
+
+export interface DockerExecutionResult {
+  status: "passed" | "failed" | "timeout";
+  passed: boolean;
+  exitCode: number | null;
+  timedOut: boolean;
+  outputTruncated: boolean;
+  stdout: string;
+  stderr: string;
+}
+
+function runDockerCommand(
+  args: string[],
+  timeoutMs = 10_000
+): Promise<{ exitCode: number | null }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("docker", args, {
+      shell: false,
+      windowsHide: true,
+      stdio: "ignore",
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: process.env.HOME ?? "",
+        TMPDIR: process.env.TMPDIR ?? "/tmp",
+      },
+    });
+
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+    }, timeoutMs);
+
+    child.once("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+
+    child.once("close", (exitCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ exitCode });
+    });
+  });
+}
+
+async function removeContainer(name: string): Promise<void> {
+  try {
+    await runDockerCommand(["rm", "-f", name]);
+  } catch {
+    // Best-effort cleanup. Preserve the original execution result.
+  }
+}
+
+async function stopContainer(
+  name: string,
+  timeoutSeconds: number
+): Promise<void> {
+  try {
+    const result = await runDockerCommand([
+      "stop",
+      "--time",
+      String(timeoutSeconds),
+      name,
+    ], (timeoutSeconds + 5) * 1000);
+
+    if (result.exitCode === 0) return;
+  } catch {
+    // Fall through to forceful cleanup.
+  }
+
+  try {
+    await runDockerCommand(["kill", name]);
+  } catch {
+    // Final cleanup will attempt docker rm -f.
+  }
+}
+
+async function validateSnapshot(
+  snapshotPath: string
+): Promise<string> {
+  if (!path.isAbsolute(snapshotPath)) {
+    throw new Error("Sandbox snapshot path must be absolute");
+  }
+
+  const workspaceRoot = await fs.realpath(
+    path.resolve(process.cwd(), env.WORKSPACE_ROOT)
+  );
+
+  const snapshot = await fs.lstat(snapshotPath);
+
+  if (snapshot.isSymbolicLink() || !snapshot.isDirectory()) {
+    throw new Error("Invalid sandbox snapshot directory");
+  }
+
+  const realSnapshot = await fs.realpath(snapshotPath);
+  const relative = path.relative(workspaceRoot, realSnapshot);
+
+  if (
+    relative.startsWith("..") ||
+    path.isAbsolute(relative) ||
+    !path.basename(realSnapshot).startsWith(".codepilot-sandbox-")
+  ) {
+    throw new Error("Only CodePilot sandbox snapshots may be mounted");
+  }
+
+  return realSnapshot;
+}
+
+export async function executeInDockerSandbox(
+  snapshotPath: string,
+  options: DockerExecutionOptions = {}
+): Promise<DockerExecutionResult> {
+  const safeSnapshot = await validateSnapshot(snapshotPath);
+
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const stopTimeoutSeconds = options.stopTimeoutSeconds ?? 2;
+  const containerName = `codepilot-test-${randomUUID()}`;
+
+  const args = [
+    "run",
+    "--rm",
+    "--name", containerName,
+    "--pull", "never",
+    "--network", "none",
+    "--memory", "256m",
+    "--memory-swap", "256m",
+    "--cpus", "1",
+    "--pids-limit", "64",
+    "--read-only",
+    "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,uid=1000,gid=1000,mode=1777",
+    "--security-opt", "no-new-privileges",
+    "--cap-drop", "ALL",
+    "--user", "node",
+    "--env", "HOME=/tmp",
+    "--env", "npm_config_cache=/tmp/npm-cache",
+    "--mount",
+    `type=bind,source=${safeSnapshot},target=/workspace,readonly`,
+    "--workdir", "/workspace",
+    IMAGE,
+    "npm",
+    "test",
+  ];
+
+  return new Promise((resolve, reject) => {
+    const child = spawn("docker", args, {
+      shell: false,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: process.env.HOME ?? "",
+        TMPDIR: process.env.TMPDIR ?? "/tmp",
+      },
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let outputSize = 0;
+    let outputTruncated = false;
+    let timedOut = false;
+    let settled = false;
+    let stopPromise: Promise<void> | undefined;
+
+    const appendOutput = (
+      current: string,
+      chunk: Buffer
+    ): string => {
+      const remaining = MAX_OUTPUT_SIZE - outputSize;
+
+      if (remaining <= 0) {
+        outputTruncated = true;
+        return current;
+      }
+
+      const text = chunk.toString("utf8");
+      const accepted = text.slice(0, remaining);
+
+      outputSize += accepted.length;
+
+      if (accepted.length < text.length) {
+        outputTruncated = true;
+      }
+
+      return current + accepted;
+    };
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout = appendOutput(stdout, chunk);
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr = appendOutput(stderr, chunk);
+    });
+
+    const timeout = setTimeout(() => {
+      timedOut = true;
+
+      stopPromise = stopContainer(
+        containerName,
+        stopTimeoutSeconds
+      );
+    }, timeoutMs);
+
+    child.once("error", async (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+
+      await removeContainer(containerName);
+      reject(error);
+    });
+
+    child.once("close", async (exitCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+
+      if (stopPromise) {
+        await stopPromise;
+      }
+
+      await removeContainer(containerName);
+
+      const passed = exitCode === 0 && !timedOut;
+
+      resolve({
+        status: timedOut
+          ? "timeout"
+          : passed
+            ? "passed"
+            : "failed",
+        passed,
+        exitCode,
+        timedOut,
+        outputTruncated,
+        stdout,
+        stderr,
+      });
+    });
+  });
+}
