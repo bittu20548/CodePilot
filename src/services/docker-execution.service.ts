@@ -110,6 +110,56 @@ async function removeContainer(name: string): Promise<void> {
   }
 }
 
+export async function cleanupDockerTestContainers(): Promise<void> {
+  const child = spawn(
+    "docker",
+    ["ps", "-aq", "--filter", "name=^/codepilot-test-"],
+    {
+      shell: false,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: process.env.HOME ?? "",
+        TMPDIR: process.env.TMPDIR ?? "/tmp",
+      },
+    }
+  );
+
+  const containerIds: string[] = [];
+
+  await new Promise<void>((resolve, reject) => {
+    let output = "";
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      output += chunk.toString("utf8");
+    });
+
+    child.once("error", reject);
+
+    child.once("close", (exitCode) => {
+      if (exitCode !== 0) {
+        reject(new Error("Could not list CodePilot Docker containers"));
+        return;
+      }
+
+      containerIds.push(
+        ...output.split("\n").map((id) => id.trim()).filter(Boolean)
+      );
+
+      resolve();
+    });
+  });
+
+  await Promise.all(
+    containerIds.map((id) => runDockerCommand(["rm", "-f", id]))
+  );
+
+  if (containerIds.length > 0) {
+    console.log(`Cleaned up ${containerIds.length} orphaned CodePilot test container(s).`);
+  }
+}
+
 async function stopContainer(
   name: string,
   timeoutSeconds: number
