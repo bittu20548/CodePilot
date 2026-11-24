@@ -129,3 +129,61 @@ test("times out and cleans up a running Docker test container", async () => {
     await fs.rm(fixture, { recursive: true, force: true });
   }
 });
+
+test("rejects invalid Docker execution timeout values", async () => {
+  const invalidValues = [0, 999, 300001, -1000, 1.5, NaN, Infinity];
+
+  for (const timeoutMs of invalidValues) {
+    await assert.rejects(
+      executeInDockerSandbox("/invalid/path", { timeoutMs }),
+      /timeoutMs must be an integer/
+    );
+  }
+});
+
+test("rejects invalid Docker stop timeout values", async () => {
+  const invalidValues = [0, -1, 11, 1.5, NaN, Infinity];
+
+  for (const stopTimeoutSeconds of invalidValues) {
+    await assert.rejects(
+      executeInDockerSandbox("/invalid/path", {
+        stopTimeoutSeconds,
+      }),
+      /stopTimeoutSeconds must be an integer/
+    );
+  }
+});
+
+test("accepts valid Docker execution option boundaries", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-options-")
+  );
+
+  let snapshot: Awaited<ReturnType<typeof createSandboxWorkspace>> | undefined;
+
+  try {
+    await fs.writeFile(
+      path.join(fixture, "package.json"),
+      JSON.stringify({
+        name: "docker-options-test",
+        version: "1.0.0",
+        scripts: { test: "node -e 'process.exit(0)'" },
+      })
+    );
+
+    snapshot = await createSandboxWorkspace(
+      path.relative(workspaceRoot, fixture)
+    );
+
+    const result = await executeInDockerSandbox(snapshot.path, {
+      timeoutMs: 1_000,
+      stopTimeoutSeconds: 1,
+    });
+
+    assert.equal(result.status, "passed");
+    assert.equal(result.passed, true);
+  } finally {
+    if (snapshot) await snapshot.cleanup();
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
