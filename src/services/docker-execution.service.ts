@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { logger } from "../lib/logger";
 import { env } from "../config/env";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -156,7 +157,13 @@ export async function cleanupDockerTestContainers(): Promise<void> {
   );
 
   if (containerIds.length > 0) {
-    console.log(`Cleaned up ${containerIds.length} orphaned CodePilot test container(s).`);
+    logger.info(
+      {
+        event: "orphaned_docker_containers_cleaned",
+        count: containerIds.length,
+      },
+      "Orphaned Docker test containers cleaned up"
+    );
   }
 }
 

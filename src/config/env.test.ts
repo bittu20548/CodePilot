@@ -61,3 +61,35 @@ test("rejects a non-PostgreSQL database URL", () => {
 
   assert.equal(result.success, false);
 });
+
+test("defaults LOG_LEVEL to info", () => {
+  const result = envSchema.safeParse(validEnv);
+
+  assert.equal(result.success, true);
+
+  if (result.success) {
+    assert.equal(result.data.LOG_LEVEL, "info");
+  }
+});
+
+test("accepts a valid debug logging level", () => {
+  const result = envSchema.safeParse({
+    ...validEnv,
+    LOG_LEVEL: "debug",
+  });
+
+  assert.equal(result.success, true);
+
+  if (result.success) {
+    assert.equal(result.data.LOG_LEVEL, "debug");
+  }
+});
+
+test("rejects an invalid logging level", () => {
+  const result = envSchema.safeParse({
+    ...validEnv,
+    LOG_LEVEL: "verbose",
+  });
+
+  assert.equal(result.success, false);
+});

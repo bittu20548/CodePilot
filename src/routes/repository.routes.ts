@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { logger } from "../lib/logger";
 import { z } from "zod";
 
 import { OllamaProvider } from "../providers/ollama.provider";
@@ -159,15 +160,12 @@ Answer using the available evidence.
     });
 
   } catch (error) {
-    console.error("Repository question failed:", error);
+    logger.error({ event: "repository_question_failed", err: error }, "Repository question failed");
 
     return res.status(500).json({
       success: false,
       message: "Failed to process repository question",
-      error:
-        error instanceof Error
-          ? error.message
-          : "Unknown server error",
+      error: "Internal server error",
     });
   }
 });

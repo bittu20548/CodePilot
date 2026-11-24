@@ -1,5 +1,6 @@
 
 import { Router } from "express";
+import { logger } from "../lib/logger";
 import { z } from "zod";
 import { OllamaProvider } from "../providers/ollama.provider";
 
@@ -69,7 +70,7 @@ router.post("/chat", async (req, res) => {
     });
 
   } catch (error) {
-    console.error("LLM request failed:", error);
+    logger.error({ event: "llm_request_failed", err: error }, "LLM request failed");
 
     return res.status(502).json({
       success: false,
@@ -135,7 +136,7 @@ router.post("/chat/stream", async (req, res) => {
     res.end();
 
   } catch (error) {
-    console.error("Streaming error:", error);
+    logger.error({ event: "llm_stream_failed", err: error }, "LLM streaming failed");
 
     if (!controller.signal.aborted && !res.destroyed) {
       res.write(

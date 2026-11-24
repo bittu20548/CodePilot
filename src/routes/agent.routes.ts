@@ -4,6 +4,7 @@ import {
   buildFunctionAnalysisAnswer,
 } from "../analysis/javascript-analyzer";
 import { Router } from "express";
+import { logger } from "../lib/logger";
 import { inspectSemanticSearchResult } from "../agent/semantic-search.utils";
 import { resolveConversationContext } from "../agent/conversation-context.utils";
 import {
@@ -819,7 +820,7 @@ ${workspace}
       });
     }
 
-    console.error("Agent execution failed:", error);
+    logger.error({ event: "agent_execution_failed", err: error }, "Agent execution failed");
 
     return res.status(500).json({
       success: false,

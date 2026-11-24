@@ -1,4 +1,5 @@
 import app from "./app";
+import { logger } from "./lib/logger";
 import { env } from "./config/env";
 import { prisma } from "./lib/prisma";
 import { cleanupDockerTestContainers } from "./services/docker-execution.service";
@@ -9,17 +10,19 @@ async function startServer() {
   await cleanupDockerTestContainers();
 
   const server = app.listen(env.PORT, HOST, () => {
-    console.log("--------------------------------");
-    console.log("       CODEPILOT SERVER");
-    console.log("--------------------------------");
-    console.log(`Server: http://${HOST}:${env.PORT}`);
-    console.log(`Health: http://${HOST}:${env.PORT}/api/v1/health`);
-    console.log("Status: Running");
-    console.log("--------------------------------");
+    logger.info(
+      {
+        event: "server_started",
+        host: HOST,
+        port: env.PORT,
+        healthUrl: `http://${HOST}:${env.PORT}/api/v1/health`,
+      },
+      "CodePilot server started"
+    );
   });
 
   server.on("error", (error) => {
-    console.error("Server startup failed:", error);
+    logger.error({ event: "server_error", err: error }, "Server startup failed");
     process.exitCode = 1;
   });
 
@@ -29,7 +32,7 @@ async function startServer() {
     if (shuttingDown) return;
     shuttingDown = true;
 
-    console.log(`\nReceived ${signal}. Shutting down CodePilot...`);
+    logger.info({ event: "shutdown_started", signal }, "CodePilot shutdown started");
 
     try {
       await new Promise<void>((resolve, reject) => {
@@ -41,19 +44,19 @@ async function startServer() {
         server.closeIdleConnections();
       });
 
-      console.log("HTTP server closed.");
+      logger.info({ event: "http_server_closed" }, "HTTP server closed");
 
       await cleanupDockerTestContainers();
-      console.log("Docker test containers cleaned up.");
+      logger.info({ event: "docker_cleanup_completed" }, "Docker test containers cleaned up");
 
       await prisma.$disconnect();
-      console.log("Prisma disconnected.");
+      logger.info({ event: "prisma_disconnected" }, "Prisma disconnected");
     } catch (error) {
-      console.error("Shutdown cleanup failed:", error);
+      logger.error({ event: "shutdown_cleanup_failed", err: error }, "Shutdown cleanup failed");
       process.exitCode = 1;
     }
 
-    console.log("CodePilot shutdown finished.");
+    logger.info({ event: "shutdown_completed" }, "CodePilot shutdown finished");
   }
 
   process.once("SIGINT", () => {
@@ -66,6 +69,6 @@ async function startServer() {
 }
 
 startServer().catch((error) => {
-  console.error("CodePilot startup failed:", error);
+  logger.fatal({ event: "startup_failed", err: error }, "CodePilot startup failed");
   process.exitCode = 1;
 });

@@ -1,13 +1,14 @@
 import "dotenv/config";
 import { envSchema } from "./env.schema";
+import { logger } from "../lib/logger";
 
 const parsedEnv = envSchema.safeParse(process.env);
 
 if (!parsedEnv.success) {
-  console.error("Invalid environment configuration:");
+  logger.fatal({ event: "invalid_environment_configuration" }, "Invalid environment configuration");
 
   for (const issue of parsedEnv.error.issues) {
-    console.error(`- ${issue.path.join(".")}: ${issue.message}`);
+    logger.error({ event: "environment_validation_issue", field: issue.path.join("."), message: issue.message }, "Environment validation failed");
   }
 
   throw new Error(
