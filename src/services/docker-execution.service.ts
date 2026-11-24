@@ -5,6 +5,13 @@ import { randomUUID } from "node:crypto";
 import { env } from "../config/env";
 
 const DEFAULT_TIMEOUT_MS = 60_000;
+const MIN_TIMEOUT_MS = 1_000;
+const MAX_TIMEOUT_MS = 300_000;
+
+const DEFAULT_STOP_TIMEOUT_SECONDS = 2;
+const MIN_STOP_TIMEOUT_SECONDS = 1;
+const MAX_STOP_TIMEOUT_SECONDS = 10;
+
 const MAX_OUTPUT_SIZE = 100_000;
 const IMAGE = "node:22-alpine";
 
@@ -21,6 +28,40 @@ export interface DockerExecutionResult {
   outputTruncated: boolean;
   stdout: string;
   stderr: string;
+}
+
+function validateOptions(options: DockerExecutionOptions): {
+  timeoutMs: number;
+  stopTimeoutSeconds: number;
+} {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const stopTimeoutSeconds =
+    options.stopTimeoutSeconds ?? DEFAULT_STOP_TIMEOUT_SECONDS;
+
+  if (
+    !Number.isInteger(timeoutMs) ||
+    timeoutMs < MIN_TIMEOUT_MS ||
+    timeoutMs > MAX_TIMEOUT_MS
+  ) {
+    throw new Error(
+      `timeoutMs must be an integer between ${MIN_TIMEOUT_MS} and ${MAX_TIMEOUT_MS}`
+    );
+  }
+
+  if (
+    !Number.isInteger(stopTimeoutSeconds) ||
+    stopTimeoutSeconds < MIN_STOP_TIMEOUT_SECONDS ||
+    stopTimeoutSeconds > MAX_STOP_TIMEOUT_SECONDS
+  ) {
+    throw new Error(
+      `stopTimeoutSeconds must be an integer between ${MIN_STOP_TIMEOUT_SECONDS} and ${MAX_STOP_TIMEOUT_SECONDS}`
+    );
+  }
+
+  return {
+    timeoutMs,
+    stopTimeoutSeconds,
+  };
 }
 
 function runDockerCommand(
@@ -74,12 +115,10 @@ async function stopContainer(
   timeoutSeconds: number
 ): Promise<void> {
   try {
-    const result = await runDockerCommand([
-      "stop",
-      "--time",
-      String(timeoutSeconds),
-      name,
-    ], (timeoutSeconds + 5) * 1000);
+    const result = await runDockerCommand(
+      ["stop", "--time", String(timeoutSeconds), name],
+      (timeoutSeconds + 5) * 1000
+    );
 
     if (result.exitCode === 0) return;
   } catch {
@@ -128,10 +167,9 @@ export async function executeInDockerSandbox(
   snapshotPath: string,
   options: DockerExecutionOptions = {}
 ): Promise<DockerExecutionResult> {
-  const safeSnapshot = await validateSnapshot(snapshotPath);
+  const { timeoutMs, stopTimeoutSeconds } = validateOptions(options);
 
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const stopTimeoutSeconds = options.stopTimeoutSeconds ?? 2;
+  const safeSnapshot = await validateSnapshot(snapshotPath);
   const containerName = `codepilot-test-${randomUUID()}`;
 
   const args = [
@@ -190,12 +228,12 @@ export async function executeInDockerSandbox(
         return current;
       }
 
-      const text = chunk.toString("utf8");
-      const accepted = text.slice(0, remaining);
+      const acceptedBytes = chunk.subarray(0, remaining);
+      const accepted = acceptedBytes.toString("utf8");
 
-      outputSize += accepted.length;
+      outputSize += acceptedBytes.length;
 
-      if (accepted.length < text.length) {
+      if (acceptedBytes.length < chunk.length) {
         outputTruncated = true;
       }
 
