@@ -1,6 +1,13 @@
 import { prisma } from "../lib/prisma";
 import type { MessageRole } from "../generated/prisma/client";
 
+export class ConversationNotFoundError extends Error {
+  constructor() {
+    super("Conversation not found in this workspace");
+    this.name = "ConversationNotFoundError";
+  }
+}
+
 export async function createConversation(
   workspace: string,
   title?: string
@@ -38,7 +45,7 @@ export async function saveMessage(
   });
 
   if (!conversation) {
-    throw new Error("Conversation not found in this workspace");
+    throw new ConversationNotFoundError();
   }
 
   return prisma.conversationMessage.create({
@@ -70,7 +77,7 @@ export async function getConversationHistory(
   });
 
   if (!conversation) {
-    throw new Error("Conversation not found in this workspace");
+    throw new ConversationNotFoundError();
   }
 
   const messages = await prisma.conversationMessage.findMany({

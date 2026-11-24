@@ -21,6 +21,7 @@ import { executeTool } from "../tools/tool.registry";
 import { resolveWorkspacePath } from "../security/workspace";
 import type { ChatMessage } from "../providers/llm.provider";
 import {
+  ConversationNotFoundError,
   createConversation,
   getConversationHistory,
   saveMessage,
@@ -811,14 +812,18 @@ ${workspace}
       },
     });
   } catch (error) {
+    if (error instanceof ConversationNotFoundError) {
+      return res.status(404).json({
+        success: false,
+        error: "Conversation not found",
+      });
+    }
+
     console.error("Agent execution failed:", error);
 
     return res.status(500).json({
       success: false,
-      error:
-        error instanceof Error
-          ? error.message
-          : "Agent execution failed",
+      error: "Agent execution failed",
     });
   }
 });
