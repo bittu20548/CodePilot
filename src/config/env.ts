@@ -1,23 +1,18 @@
-
 import "dotenv/config";
+import { envSchema } from "./env.schema";
 
-export const env = {
-  PORT: Number(process.env.PORT ?? 3000),
+const parsedEnv = envSchema.safeParse(process.env);
 
-  CODEPILOT_API_KEY: process.env.CODEPILOT_API_KEY ?? "",
+if (!parsedEnv.success) {
+  console.error("Invalid environment configuration:");
 
-  OLLAMA_BASE_URL:
-    process.env.OLLAMA_BASE_URL ?? "http://127.0.0.1:11434",
+  for (const issue of parsedEnv.error.issues) {
+    console.error(`- ${issue.path.join(".")}: ${issue.message}`);
+  }
 
-  OLLAMA_MODEL:
-    process.env.OLLAMA_MODEL ?? "qwen2.5-coder:1.5b",
+  throw new Error(
+    "CodePilot cannot start because environment configuration is invalid."
+  );
+}
 
-  OLLAMA_EMBEDDING_MODEL:
-    process.env.OLLAMA_EMBEDDING_MODEL ?? "nomic-embed-text",
-
-  WORKSPACE_ROOT:
-    process.env.WORKSPACE_ROOT ?? "./workspaces",
-
-  DATABASE_URL:
-    process.env.DATABASE_URL ?? "",
-};
+export const env = parsedEnv.data;
