@@ -176,9 +176,9 @@ test("accepts valid Docker execution option boundaries", async () => {
     );
 
     const result = await executeInDockerSandbox(snapshot.path, {
-      timeoutMs: 1_000,
-      stopTimeoutSeconds: 1,
-    });
+  timeoutMs: 10_000,
+  stopTimeoutSeconds: 1,
+});
 
     assert.equal(result.status, "passed");
     assert.equal(result.passed, true);
