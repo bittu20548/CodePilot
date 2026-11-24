@@ -1,25 +1,22 @@
-
 import express from "express";
-import cors from "cors";
 
 import aiRoutes from "./routes/ai.routes";
 import toolsRoutes from "./routes/tools.routes";
 import agentRoutes from "./routes/agent.routes";
 import repositoryRoutes from "./routes/repository.routes";
+import { apiKeyMiddleware } from "./middleware/api-key.middleware";
 
 const app = express();
 
-// Middleware
-app.use(cors());
 app.use(express.json());
 
-// API routes
-app.use("/api/v1/tools", toolsRoutes);
-app.use("/api/v1/agent", agentRoutes);
-app.use("/api/v1/repository", repositoryRoutes);
-app.use("/api/v1/ai", aiRoutes);
+// Protect application API routes.
+app.use("/api/v1/tools", apiKeyMiddleware, toolsRoutes);
+app.use("/api/v1/agent", apiKeyMiddleware, agentRoutes);
+app.use("/api/v1/repository", apiKeyMiddleware, repositoryRoutes);
+app.use("/api/v1/ai", apiKeyMiddleware, aiRoutes);
 
-// Health check
+// Public health check.
 app.get("/api/v1/health", (_req, res) => {
   res.status(200).json({
     success: true,

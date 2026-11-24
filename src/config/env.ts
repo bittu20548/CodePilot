@@ -4,6 +4,8 @@ import "dotenv/config";
 export const env = {
   PORT: Number(process.env.PORT ?? 3000),
 
+  CODEPILOT_API_KEY: process.env.CODEPILOT_API_KEY ?? "",
+
   OLLAMA_BASE_URL:
     process.env.OLLAMA_BASE_URL ?? "http://127.0.0.1:11434",
 
