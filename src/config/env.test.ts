@@ -14,6 +14,7 @@ test("accepts valid environment configuration", () => {
 
   if (result.success) {
     assert.equal(result.data.PORT, 3000);
+    assert.equal(result.data.HOST, "127.0.0.1");
     assert.equal(result.data.OLLAMA_MODEL, "qwen2.5-coder:1.5b");
   }
 });
@@ -89,6 +90,29 @@ test("rejects an invalid logging level", () => {
   const result = envSchema.safeParse({
     ...validEnv,
     LOG_LEVEL: "verbose",
+  });
+
+  assert.equal(result.success, false);
+});
+
+
+test("accepts a deployment host address", () => {
+  const result = envSchema.safeParse({
+    ...validEnv,
+    HOST: "0.0.0.0",
+  });
+
+  assert.equal(result.success, true);
+
+  if (result.success) {
+    assert.equal(result.data.HOST, "0.0.0.0");
+  }
+});
+
+test("rejects an empty host", () => {
+  const result = envSchema.safeParse({
+    ...validEnv,
+    HOST: "",
   });
 
   assert.equal(result.success, false);

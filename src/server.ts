@@ -4,7 +4,7 @@ import { env } from "./config/env";
 import { prisma } from "./lib/prisma";
 import { cleanupDockerTestContainers } from "./services/docker-execution.service";
 
-const HOST = "127.0.0.1";
+const HOST = env.HOST;
 
 async function startServer() {
   await cleanupDockerTestContainers();

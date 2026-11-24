@@ -3,6 +3,8 @@ import { z } from "zod";
 export const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
 
+  HOST: z.string().min(1).default("127.0.0.1"),
+
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 
   CODEPILOT_API_KEY: z.string().min(32),
