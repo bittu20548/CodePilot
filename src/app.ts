@@ -28,7 +28,7 @@ app.use((req, res, next) => {
         event: "http_request",
         requestId,
         method: req.method,
-        path: req.path,
+        path: req.originalUrl,
         statusCode: res.statusCode,
         durationMs: Number(durationMs.toFixed(2)),
       },
