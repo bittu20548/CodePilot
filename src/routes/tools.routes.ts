@@ -114,7 +114,7 @@ router.post("/approve-file-edit", async (req, res) => {
     const result = await executeTool("apply_file_edit", {
       path: proposal.path,
       content: proposal.proposedContent,
-      expectedHash: proposal.originalHash,
+      expectedOriginalHash: proposal.originalHash,
     });
 
     // 4. Determine project path.

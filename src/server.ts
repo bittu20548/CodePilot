@@ -1,13 +1,14 @@
-
 import app from "./app";
 import { env } from "./config/env";
 
-const server = app.listen(env.PORT, () => {
+const HOST = "127.0.0.1";
+
+const server = app.listen(env.PORT, HOST, () => {
   console.log("--------------------------------");
   console.log("       CODEPILOT SERVER");
   console.log("--------------------------------");
-  console.log(`Server: http://localhost:${env.PORT}`);
-  console.log(`Health: http://localhost:${env.PORT}/api/v1/health`);
+  console.log(`Server: http://${HOST}:${env.PORT}`);
+  console.log(`Health: http://${HOST}:${env.PORT}/api/v1/health`);
   console.log("Status: Running");
   console.log("--------------------------------");
 });
