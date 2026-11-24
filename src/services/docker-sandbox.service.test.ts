@@ -1,3 +1,4 @@
+
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
@@ -14,38 +15,73 @@ async function createFixture() {
   );
 }
 
-test("copies project files and excludes sensitive directories", async () => {
+test("copies project files and excludes sensitive files and directories", async () => {
   const fixture = await createFixture();
-  let snapshot: Awaited<ReturnType<typeof createSandboxWorkspace>> | undefined;
+
+  let snapshot:
+    | Awaited<ReturnType<typeof createSandboxWorkspace>>
+    | undefined;
 
   try {
+    // Normal project file must be copied.
     await fs.writeFile(
       path.join(fixture, "package.json"),
       '{"scripts":{"test":"node --test"}}'
     );
 
     await fs.writeFile(
+      path.join(fixture, "index.js"),
+      "console.log('safe project file')"
+    );
+
+    // Environment files.
+    await fs.writeFile(
       path.join(fixture, ".env"),
       "SECRET=test-secret"
     );
 
-    await fs.mkdir(path.join(fixture, "node_modules"));
-    await fs.writeFile(
-      path.join(fixture, "node_modules", "package.js"),
-      "module.exports = true"
-    );
+    // Credential and configuration files.
+    const sensitiveFiles = [
+      ".env.local",
+      ".env.production",
+      ".npmrc",
+      ".netrc",
+      ".pypirc",
+      "private.pem",
+      "private.key",
+      "certificate.crt",
+      "certificate.cer",
+      "certificate.p12",
+      "certificate.pfx",
+    ];
 
-    await fs.mkdir(path.join(fixture, ".git"));
-    await fs.writeFile(
-      path.join(fixture, ".git", "config"),
-      "private"
-    );
+    for (const filename of sensitiveFiles) {
+      await fs.writeFile(
+        path.join(fixture, filename),
+        "test-secret"
+      );
+    }
 
-    await fs.mkdir(path.join(fixture, ".codepilot"));
-    await fs.writeFile(
-      path.join(fixture, ".codepilot", "state.json"),
-      "{}"
-    );
+    // Sensitive directories.
+    const sensitiveDirectories = [
+      ".ssh",
+      ".aws",
+      ".gnupg",
+      "node_modules",
+      ".git",
+      ".codepilot",
+    ];
+
+    for (const directory of sensitiveDirectories) {
+      await fs.mkdir(
+        path.join(fixture, directory)
+      );
+
+      await fs.writeFile(
+        path.join(fixture, directory, "credentials"),
+        "test-secret"
+      );
+    }
 
     const projectPath = path.relative(
       workspaceRoot,
@@ -54,6 +90,7 @@ test("copies project files and excludes sensitive directories", async () => {
 
     snapshot = await createSandboxWorkspace(projectPath);
 
+    // Verify normal files are copied.
     assert.equal(
       await fs.readFile(
         path.join(snapshot.path, "package.json"),
@@ -62,17 +99,38 @@ test("copies project files and excludes sensitive directories", async () => {
       '{"scripts":{"test":"node --test"}}'
     );
 
-    for (const excluded of [
+    assert.equal(
+      await fs.readFile(
+        path.join(snapshot.path, "index.js"),
+        "utf-8"
+      ),
+      "console.log('safe project file')"
+    );
+
+    // Verify sensitive files are excluded.
+    const excludedFiles = [
       ".env",
-      "node_modules",
-      ".git",
-      ".codepilot",
-    ]) {
+      ...sensitiveFiles,
+    ];
+
+    for (const filename of excludedFiles) {
       await assert.rejects(
-        fs.access(path.join(snapshot.path, excluded))
+        fs.access(
+          path.join(snapshot.path, filename)
+        )
       );
     }
 
+    // Verify sensitive directories are excluded.
+    for (const directory of sensitiveDirectories) {
+      await assert.rejects(
+        fs.access(
+          path.join(snapshot.path, directory)
+        )
+      );
+    }
+
+    // Original project files must remain untouched.
     assert.equal(
       await fs.readFile(
         path.join(fixture, ".env"),
@@ -80,8 +138,18 @@ test("copies project files and excludes sensitive directories", async () => {
       ),
       "SECRET=test-secret"
     );
+
+    assert.equal(
+      await fs.readFile(
+        path.join(fixture, ".npmrc"),
+        "utf-8"
+      ),
+      "test-secret"
+    );
   } finally {
-    if (snapshot) await snapshot.cleanup();
+    if (snapshot) {
+      await snapshot.cleanup();
+    }
 
     await fs.rm(fixture, {
       recursive: true,
@@ -92,7 +160,6 @@ test("copies project files and excludes sensitive directories", async () => {
 
 test("rejects symbolic links in project files", async () => {
   const fixture = await createFixture();
-  let snapshot: Awaited<ReturnType<typeof createSandboxWorkspace>> | undefined;
 
   try {
     await fs.writeFile(
@@ -124,7 +191,10 @@ test("rejects symbolic links in project files", async () => {
 
 test("cleans up temporary snapshot when requested", async () => {
   const fixture = await createFixture();
-  let snapshot: Awaited<ReturnType<typeof createSandboxWorkspace>> | undefined;
+
+  let snapshot:
+    | Awaited<ReturnType<typeof createSandboxWorkspace>>
+    | undefined;
 
   try {
     await fs.writeFile(
@@ -148,7 +218,9 @@ test("cleans up temporary snapshot when requested", async () => {
       fs.access(snapshotPath)
     );
   } finally {
-    if (snapshot) await snapshot.cleanup();
+    if (snapshot) {
+      await snapshot.cleanup();
+    }
 
     await fs.rm(fixture, {
       recursive: true,

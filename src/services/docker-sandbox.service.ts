@@ -1,3 +1,4 @@
+
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveWorkspacePath } from "../security/workspace";
@@ -7,6 +8,21 @@ const EXCLUDED_NAMES = new Set([
   ".git",
   "node_modules",
   ".codepilot",
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".npmrc",
+  ".netrc",
+  ".pypirc",
+]);
+
+const SENSITIVE_EXTENSIONS = new Set([
+  ".pem",
+  ".key",
+  ".p12",
+  ".pfx",
+  ".crt",
+  ".cer",
 ]);
 
 const MAX_FILES = 5_000;
@@ -15,6 +31,20 @@ const MAX_TOTAL_SIZE = 100 * 1024 * 1024;
 interface CopyStats {
   files: number;
   totalSize: number;
+}
+
+function shouldExcludeEntry(name: string): boolean {
+  if (EXCLUDED_NAMES.has(name)) {
+    return true;
+  }
+
+  if (/^\.env(?:\.|$)/.test(name)) {
+    return true;
+  }
+
+  return SENSITIVE_EXTENSIONS.has(
+    path.extname(name).toLowerCase()
+  );
 }
 
 async function copyDirectory(
@@ -27,10 +57,7 @@ async function copyDirectory(
   });
 
   for (const entry of entries) {
-    if (
-      EXCLUDED_NAMES.has(entry.name) ||
-      /^\.env(?:\.|$)/.test(entry.name)
-    ) {
+    if (shouldExcludeEntry(entry.name)) {
       continue;
     }
 
@@ -45,7 +72,9 @@ async function copyDirectory(
     }
 
     if (metadata.isDirectory()) {
-      await fs.mkdir(destinationPath, { recursive: true });
+      await fs.mkdir(destinationPath, {
+        recursive: true,
+      });
 
       await copyDirectory(
         sourcePath,
@@ -66,11 +95,15 @@ async function copyDirectory(
     stats.totalSize += metadata.size;
 
     if (stats.files > MAX_FILES) {
-      throw new Error("Sandbox workspace exceeds 5,000 files");
+      throw new Error(
+        "Sandbox workspace exceeds 5,000 files"
+      );
     }
 
     if (stats.totalSize > MAX_TOTAL_SIZE) {
-      throw new Error("Sandbox workspace exceeds 100 MB");
+      throw new Error(
+        "Sandbox workspace exceeds 100 MB"
+      );
     }
 
     await fs.copyFile(sourcePath, destinationPath);
@@ -79,7 +112,10 @@ async function copyDirectory(
 
 export async function createSandboxWorkspace(
   projectPath: string
-): Promise<{ path: string; cleanup: () => Promise<void> }> {
+): Promise<{
+  path: string;
+  cleanup: () => Promise<void>;
+}> {
   const projectRoot = await resolveWorkspacePath(projectPath);
   const projectStats = await fs.stat(projectRoot);
 
@@ -100,7 +136,9 @@ export async function createSandboxWorkspace(
     relativePath.startsWith("..") ||
     path.isAbsolute(relativePath)
   ) {
-    throw new Error("Project must remain inside the workspace root");
+    throw new Error(
+      "Project must remain inside the workspace root"
+    );
   }
 
   const sandboxPath = await fs.mkdtemp(
@@ -114,7 +152,9 @@ export async function createSandboxWorkspace(
     });
 
     // Allow the non-root Docker user to read the snapshot.
-    async function makeReadable(directory: string): Promise<void> {
+    async function makeReadable(
+      directory: string
+    ): Promise<void> {
       await fs.chmod(directory, 0o755);
 
       const entries = await fs.readdir(directory, {
