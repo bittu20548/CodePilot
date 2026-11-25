@@ -26,6 +26,7 @@ export interface SourceEvidence {
   imports: string[];
   declarations: string[];
   constants: string[];
+  operations: string[];
 }
 
 export function extractSourceEvidence(
@@ -55,10 +56,37 @@ export function extractSourceEvidence(
     .map((match) => match[1])
     .filter((value): value is string => typeof value === "string");
 
+  const operations = [
+    ...source.matchAll(
+      /\b((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)\s*\(([^()\n]*)\)/g
+    ),
+  ]
+    .map((match) => {
+      const name = match[1];
+      const args = match[2]?.trim();
+
+      if (typeof name !== "string" || typeof args !== "string") {
+        return null;
+      }
+
+      const precedingSource = source.slice(
+        Math.max(0, (match.index ?? 0) - 20),
+        match.index
+      );
+
+      if (/function\s+$/.test(precedingSource)) {
+        return null;
+      }
+
+      return `${name}(${args})`;
+    })
+    .filter((value): value is string => value !== null);
+
   return {
     imports: [...new Set(imports)].slice(0, MAX_EVIDENCE_ITEMS),
     declarations: [...new Set(declarations)].slice(0, MAX_EVIDENCE_ITEMS),
     constants: [...new Set(constants)].slice(0, MAX_EVIDENCE_ITEMS),
+    operations: [...new Set(operations)].slice(0, MAX_EVIDENCE_ITEMS),
   };
 }
 
@@ -101,4 +129,32 @@ export function allocateInspectionContent(
   return contents.map((content, index) =>
     content.slice(0, allocations[index])
   );
+}
+
+export interface FileAnalysisEvidence {
+  path: string;
+  characters: number;
+  truncated: boolean;
+  imports: string[];
+  declarations: string[];
+  constants: string[];
+  operations: string[];
+}
+
+export function formatFileAnalysisEvidence(
+  files: FileAnalysisEvidence[]
+): string {
+  return files
+    .map((file) => {
+      return [
+        `FILE: ${file.path}`,
+        `SOURCE CHARACTERS: ${file.characters}`,
+        `TRUNCATED: ${file.truncated ? "YES" : "NO"}`,
+        `IMPORTS: ${file.imports.join(", ") || "None detected"}`,
+        `DECLARATIONS: ${file.declarations.join(", ") || "None detected"}`,
+        `CONSTANTS: ${file.constants.join(", ") || "None detected"}`,
+        `OPERATIONS: ${file.operations.join("; ") || "None detected"}`,
+      ].join("\n");
+    })
+    .join("\n\n");
 }

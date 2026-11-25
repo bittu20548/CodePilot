@@ -73,6 +73,7 @@ export const MAX_FILES = 100;
       "TaskResult",
     ],
     constants: ["DEFAULT_TIMEOUT_MS", "MAX_FILES"],
+    operations: [],
   });
 });
 
@@ -126,4 +127,75 @@ test("rejects an invalid character budget", () => {
     () => allocateInspectionContent(["source"], -1),
     /non-negative integer/
   );
+});
+
+import { formatFileAnalysisEvidence } from "./file-inspection.utils";
+
+test("formats evidence separately for each inspected file", () => {
+  const result = formatFileAnalysisEvidence([
+    {
+      path: "src/docker.ts",
+      characters: 1200,
+      truncated: false,
+      imports: ["node:fs", "node:path"],
+      declarations: ["executeDocker"],
+      constants: ["DEFAULT_TIMEOUT"],
+      operations: ["executeDocker()"],
+    },
+    {
+      path: "src/sandbox.ts",
+      characters: 800,
+      truncated: true,
+      imports: ["node:fs/promises"],
+      declarations: ["createSnapshot"],
+      constants: [],
+      operations: [],
+    },
+  ]);
+
+  assert.match(result, /FILE: src\/docker.ts/);
+  assert.match(result, /FILE: src\/sandbox.ts/);
+  assert.match(result, /TRUNCATED: YES/);
+  assert.match(result, /DEFAULT_TIMEOUT/);
+  assert.match(result, /createSnapshot/);
+  assert.match(result, /OPERATIONS: executeDocker\(\)/);
+});
+
+test("formats empty evidence without inventing declarations", () => {
+  const result = formatFileAnalysisEvidence([
+    {
+      path: "src/empty.ts",
+      characters: 0,
+      truncated: false,
+      imports: [],
+      declarations: [],
+      constants: [],
+      operations: [],
+    },
+  ]);
+
+  assert.match(result, /IMPORTS: None detected/);
+  assert.match(result, /DECLARATIONS: None detected/);
+  assert.match(result, /CONSTANTS: None detected/);
+  assert.match(result, /OPERATIONS: None detected/);
+});
+
+test("extracts important source operations", () => {
+  const source = `
+const packageJson = await fs.readFile("package.json", "utf8");
+const parsed = JSON.parse(packageJson);
+const snapshot = await createSandboxWorkspace(projectPath);
+const result = await executeInDockerSandbox(snapshot.path);
+await snapshot.cleanup();
+`;
+
+  const evidence = extractSourceEvidence(source);
+
+  assert.deepEqual(evidence.operations, [
+    'fs.readFile("package.json", "utf8")',
+    "JSON.parse(packageJson)",
+    "createSandboxWorkspace(projectPath)",
+    "executeInDockerSandbox(snapshot.path)",
+    "snapshot.cleanup()",
+  ]);
 });

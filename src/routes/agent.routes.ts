@@ -11,6 +11,7 @@ import {
   allocateInspectionContent,
   extractInspectionFilePaths,
   extractSourceEvidence,
+  formatFileAnalysisEvidence,
 } from "../agent/file-inspection.utils";
 import {
   isCodeChangeRequest,
@@ -260,6 +261,7 @@ function prepareToolResult(
       imports: string[];
       declarations: string[];
       constants: string[];
+      operations: string[];
     };
   };
 
@@ -394,6 +396,7 @@ function buildInspectionManifest(
           imports: string[];
           declarations: string[];
           constants: string[];
+          operations: string[];
         };
       };
 
@@ -411,6 +414,7 @@ function buildInspectionManifest(
           imports: [],
           declarations: [],
           constants: [],
+          operations: [],
         },
       };
     })
@@ -433,6 +437,43 @@ function buildSynthesisMessages(
       ? undefined
       : prepareToolResult(item.tool, item.result),
   }));
+
+  const inspectionFiles = observations
+    .filter(
+      (item) =>
+        item.tool === "read_file" &&
+        !item.error &&
+        typeof item.result === "object" &&
+        item.result !== null
+    )
+    .map((item) => {
+      const result = item.result as {
+        path?: string;
+        content?: string;
+        characters?: number;
+        sourceEvidence?: {
+          imports: string[];
+          declarations: string[];
+          constants: string[];
+          operations: string[];
+        };
+      };
+
+      return {
+        path: result.path ?? "Unknown path",
+        characters: result.content?.length ?? 0,
+        truncated:
+          (result.characters ?? result.content?.length ?? 0) >
+          (result.content?.length ?? 0),
+        imports: result.sourceEvidence?.imports ?? [],
+        declarations: result.sourceEvidence?.declarations ?? [],
+        constants: result.sourceEvidence?.constants ?? [],
+        operations: result.sourceEvidence?.operations ?? [],
+      };
+    });
+
+  const formattedInspectionEvidence =
+    formatFileAnalysisEvidence(inspectionFiles);
 
   return [
     {
@@ -478,6 +519,9 @@ ${workspace}
 
 INSPECTED FILE MANIFEST:
 ${buildInspectionManifest(observations)}
+
+STRUCTURED PER-FILE EVIDENCE:
+${formattedInspectionEvidence}
 
 OBSERVED TOOL EVIDENCE:
 ${JSON.stringify(evidence, null, 2)}
