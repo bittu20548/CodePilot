@@ -1,0 +1,355 @@
+import { spawn } from "node:child_process";
+import path from "node:path";
+import fs from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { logger } from "../lib/logger";
+import { env } from "../config/env";
+
+const DEFAULT_TIMEOUT_MS = 60_000;
+const MIN_TIMEOUT_MS = 1_000;
+const MAX_TIMEOUT_MS = 300_000;
+
+const DEFAULT_STOP_TIMEOUT_SECONDS = 2;
+const MIN_STOP_TIMEOUT_SECONDS = 1;
+const MAX_STOP_TIMEOUT_SECONDS = 10;
+
+const MAX_OUTPUT_SIZE = 100_000;
+const IMAGE = "node:22-alpine";
+
+export interface DockerExecutionOptions {
+  timeoutMs?: number;
+  stopTimeoutSeconds?: number;
+}
+
+export interface DockerExecutionResult {
+  status: "passed" | "failed" | "timeout";
+  passed: boolean;
+  exitCode: number | null;
+  timedOut: boolean;
+  outputTruncated: boolean;
+  stdout: string;
+  stderr: string;
+}
+
+function validateOptions(options: DockerExecutionOptions): {
+  timeoutMs: number;
+  stopTimeoutSeconds: number;
+} {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const stopTimeoutSeconds =
+    options.stopTimeoutSeconds ?? DEFAULT_STOP_TIMEOUT_SECONDS;
+
+  if (
+    !Number.isInteger(timeoutMs) ||
+    timeoutMs < MIN_TIMEOUT_MS ||
+    timeoutMs > MAX_TIMEOUT_MS
+  ) {
+    throw new Error(
+      `timeoutMs must be an integer between ${MIN_TIMEOUT_MS} and ${MAX_TIMEOUT_MS}`
+    );
+  }
+
+  if (
+    !Number.isInteger(stopTimeoutSeconds) ||
+    stopTimeoutSeconds < MIN_STOP_TIMEOUT_SECONDS ||
+    stopTimeoutSeconds > MAX_STOP_TIMEOUT_SECONDS
+  ) {
+    throw new Error(
+      `stopTimeoutSeconds must be an integer between ${MIN_STOP_TIMEOUT_SECONDS} and ${MAX_STOP_TIMEOUT_SECONDS}`
+    );
+  }
+
+  return {
+    timeoutMs,
+    stopTimeoutSeconds,
+  };
+}
+
+function runDockerCommand(
+  args: string[],
+  timeoutMs = 10_000
+): Promise<{ exitCode: number | null }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("docker", args, {
+      shell: false,
+      windowsHide: true,
+      stdio: "ignore",
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: process.env.HOME ?? "",
+        TMPDIR: process.env.TMPDIR ?? "/tmp",
+      },
+    });
+
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+    }, timeoutMs);
+
+    child.once("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+
+    child.once("close", (exitCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ exitCode });
+    });
+  });
+}
+
+async function removeContainer(name: string): Promise<void> {
+  try {
+    await runDockerCommand(["rm", "-f", name]);
+  } catch {
+    // Best-effort cleanup. Preserve the original execution result.
+  }
+}
+
+export async function cleanupDockerTestContainers(): Promise<void> {
+  const child = spawn(
+    "docker",
+    ["ps", "-aq", "--filter", "name=^/codepilot-test-"],
+    {
+      shell: false,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: process.env.HOME ?? "",
+        TMPDIR: process.env.TMPDIR ?? "/tmp",
+      },
+    }
+  );
+
+  const containerIds: string[] = [];
+
+  await new Promise<void>((resolve, reject) => {
+    let output = "";
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      output += chunk.toString("utf8");
+    });
+
+    child.once("error", reject);
+
+    child.once("close", (exitCode) => {
+      if (exitCode !== 0) {
+        reject(new Error("Could not list CodePilot Docker containers"));
+        return;
+      }
+
+      containerIds.push(
+        ...output.split("\n").map((id) => id.trim()).filter(Boolean)
+      );
+
+      resolve();
+    });
+  });
+
+  await Promise.all(
+    containerIds.map((id) => runDockerCommand(["rm", "-f", id]))
+  );
+
+  if (containerIds.length > 0) {
+    logger.info(
+      {
+        event: "orphaned_docker_containers_cleaned",
+        count: containerIds.length,
+      },
+      "Orphaned Docker test containers cleaned up"
+    );
+  }
+}
+
+async function stopContainer(
+  name: string,
+  timeoutSeconds: number
+): Promise<void> {
+  try {
+    const result = await runDockerCommand(
+      ["stop", "--time", String(timeoutSeconds), name],
+      (timeoutSeconds + 5) * 1000
+    );
+
+    if (result.exitCode === 0) return;
+  } catch {
+    // Fall through to forceful cleanup.
+  }
+
+  try {
+    await runDockerCommand(["kill", name]);
+  } catch {
+    // Final cleanup will attempt docker rm -f.
+  }
+}
+
+async function validateSnapshot(
+  snapshotPath: string
+): Promise<string> {
+  if (!path.isAbsolute(snapshotPath)) {
+    throw new Error("Sandbox snapshot path must be absolute");
+  }
+
+  const workspaceRoot = await fs.realpath(
+    path.resolve(process.cwd(), env.WORKSPACE_ROOT)
+  );
+
+  const snapshot = await fs.lstat(snapshotPath);
+
+  if (snapshot.isSymbolicLink() || !snapshot.isDirectory()) {
+    throw new Error("Invalid sandbox snapshot directory");
+  }
+
+  const realSnapshot = await fs.realpath(snapshotPath);
+  const relative = path.relative(workspaceRoot, realSnapshot);
+
+  if (
+    relative.startsWith("..") ||
+    path.isAbsolute(relative) ||
+    !path.basename(realSnapshot).startsWith(".codepilot-sandbox-")
+  ) {
+    throw new Error("Only CodePilot sandbox snapshots may be mounted");
+  }
+
+  return realSnapshot;
+}
+
+export async function executeInDockerSandbox(
+  snapshotPath: string,
+  options: DockerExecutionOptions = {}
+): Promise<DockerExecutionResult> {
+  const { timeoutMs, stopTimeoutSeconds } = validateOptions(options);
+
+  const safeSnapshot = await validateSnapshot(snapshotPath);
+  const containerName = `codepilot-test-${randomUUID()}`;
+
+  const args = [
+    "run",
+    "--rm",
+    "--name", containerName,
+    "--pull", "never",
+    "--log-driver", "none",
+    "--network", "none",
+    "--memory", "256m",
+    "--memory-swap", "256m",
+    "--cpus", "1",
+    "--pids-limit", "64",
+    "--read-only",
+    "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,uid=1000,gid=1000,mode=1777",
+    "--security-opt", "no-new-privileges",
+    "--cap-drop", "ALL",
+    "--user", "node",
+    "--env", "HOME=/tmp",
+    "--env", "npm_config_cache=/tmp/npm-cache",
+    "--mount",
+    `type=bind,source=${safeSnapshot},target=/workspace,readonly`,
+    "--workdir", "/workspace",
+    IMAGE,
+    "npm",
+    "test",
+  ];
+
+  return new Promise((resolve, reject) => {
+    const child = spawn("docker", args, {
+      shell: false,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: process.env.HOME ?? "",
+        TMPDIR: process.env.TMPDIR ?? "/tmp",
+      },
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let outputSize = 0;
+    let outputTruncated = false;
+    let timedOut = false;
+    let settled = false;
+    let stopPromise: Promise<void> | undefined;
+
+    const appendOutput = (
+      current: string,
+      chunk: Buffer
+    ): string => {
+      const remaining = MAX_OUTPUT_SIZE - outputSize;
+
+      if (remaining <= 0) {
+        outputTruncated = true;
+        return current;
+      }
+
+      const acceptedBytes = chunk.subarray(0, remaining);
+      const accepted = acceptedBytes.toString("utf8");
+
+      outputSize += acceptedBytes.length;
+
+      if (acceptedBytes.length < chunk.length) {
+        outputTruncated = true;
+      }
+
+      return current + accepted;
+    };
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout = appendOutput(stdout, chunk);
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr = appendOutput(stderr, chunk);
+    });
+
+    const timeout = setTimeout(() => {
+      timedOut = true;
+
+      stopPromise = stopContainer(
+        containerName,
+        stopTimeoutSeconds
+      );
+    }, timeoutMs);
+
+    child.once("error", async (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+
+      await removeContainer(containerName);
+      reject(error);
+    });
+
+    child.once("close", async (exitCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+
+      if (stopPromise) {
+        await stopPromise;
+      }
+
+      await removeContainer(containerName);
+
+      const passed = exitCode === 0 && !timedOut;
+
+      resolve({
+        status: timedOut
+          ? "timeout"
+          : passed
+            ? "passed"
+            : "failed",
+        passed,
+        exitCode,
+        timedOut,
+        outputTruncated,
+        stdout,
+        stderr,
+      });
+    });
+  });
+}
