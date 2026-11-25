@@ -7,7 +7,11 @@ import { Router } from "express";
 import { logger } from "../lib/logger";
 import { inspectSemanticSearchResult } from "../agent/semantic-search.utils";
 import { resolveConversationContext } from "../agent/conversation-context.utils";
-import { extractInspectionFilePaths } from "../agent/file-inspection.utils";
+import {
+  allocateInspectionContent,
+  extractInspectionFilePaths,
+  extractSourceEvidence,
+} from "../agent/file-inspection.utils";
 import {
   isCodeChangeRequest,
   requiresSourceInspection,
@@ -38,7 +42,7 @@ const llm = new OllamaProvider();
 
 const MAX_ANSWER_LENGTH = 3000;
 const MAX_OBSERVATION_LENGTH = 8000;
-const MAX_INSPECTION_SOURCE_CHARS = 12000;
+const MAX_INSPECTION_SOURCE_CHARS = 18000;
 
 interface ToolObservation {
   tool: string;
@@ -252,6 +256,11 @@ function prepareToolResult(
     path?: string;
     content?: string;
     characters?: number;
+    sourceEvidence?: {
+      imports: string[];
+      declarations: string[];
+      constants: string[];
+    };
   };
 
   if (typeof fileResult.content !== "string") {
@@ -266,6 +275,7 @@ function prepareToolResult(
   return {
     path: fileResult.path,
     characters: fileResult.characters,
+    sourceEvidence: fileResult.sourceEvidence,
     contentTruncated:
       typeof fileResult.characters === "number" &&
       fileResult.characters > fileResult.content.length,
@@ -366,6 +376,49 @@ function validateFinalAnswer(content: string): string {
   return answer || "The agent could not generate a final answer.";
 }
 
+function buildInspectionManifest(
+  observations: ToolObservation[]
+): string {
+  const files = observations
+    .filter((item) => item.tool === "read_file")
+    .map((item) => {
+      if (item.error || typeof item.result !== "object" || item.result === null) {
+        return null;
+      }
+
+      const result = item.result as {
+        path?: string;
+        content?: string;
+        characters?: number;
+        sourceEvidence?: {
+          imports: string[];
+          declarations: string[];
+          constants: string[];
+        };
+      };
+
+      if (typeof result.path !== "string" || typeof result.content !== "string") {
+        return null;
+      }
+
+      return {
+        path: result.path,
+        includedCharacters: result.content.length,
+        originalCharacters: result.characters ?? result.content.length,
+        truncated:
+          (result.characters ?? result.content.length) > result.content.length,
+        sourceEvidence: result.sourceEvidence ?? {
+          imports: [],
+          declarations: [],
+          constants: [],
+        },
+      };
+    })
+    .filter((file) => file !== null);
+
+  return JSON.stringify(files, null, 2);
+}
+
 function buildSynthesisMessages(
   message: string,
   workspace: string,
@@ -397,10 +450,18 @@ Rules:
 - Distinguish facts from inferences.
 - If evidence is incomplete, state the limitation.
 - Avoid repetition.
+- Inspect every successfully read file before writing the answer.
+- Explain the distinct responsibility of each inspected file.
+- Connect the files into one end-to-end workflow when the evidence supports it.
+- Address every specific question or topic in the developer task.
+- Do not focus on only the last inspected file.
+- If a file's content was truncated, clearly state that limitation.
+- Prefer concrete implementation details over generic descriptions.
 
-Return a concise plain-text answer.
+Return a structured plain-text answer with short headings.
 Do not return JSON or Markdown code fences.
-Aim for fewer than 200 words.
+Aim for 250-400 words when multiple files are inspected.
+Be concise when the task requires less detail.
 `,
     },
     {
@@ -415,8 +476,17 @@ ${message}
 WORKSPACE:
 ${workspace}
 
+INSPECTED FILE MANIFEST:
+${buildInspectionManifest(observations)}
+
 OBSERVED TOOL EVIDENCE:
 ${JSON.stringify(evidence, null, 2)}
+
+First identify the responsibility of each file listed in the manifest.
+Then connect their responsibilities into the requested workflow.
+Cover every topic explicitly requested by the user.
+Use only facts supported by the observed source evidence.
+Do not omit a file merely because another file contains more code.
 
 Write the final answer using only this evidence.
 `,
@@ -598,7 +668,7 @@ router.post("/", async (req, res) => {
               observations,
               conversationHistory
             ),
-            { format: "text" }
+            { format: "text", numPredict: 700 }
           );
 
           finalAnswer = synthesis.content;
@@ -606,27 +676,15 @@ router.post("/", async (req, res) => {
         }
       }
     } else if (inspectionFilePaths.length > 0) {
-      let remainingCharacters = MAX_INSPECTION_SOURCE_CHARS;
       let successfullyReadFiles = 0;
 
-      for (
-        let index = 0;
-        index < inspectionFilePaths.length;
-        index++
-      ) {
+      const fileObservations: ToolObservation[] = [];
+
+      for (const relativePath of inspectionFilePaths) {
         const relativePath = inspectionFilePaths[index];
         const filePath = relativePath.startsWith(`${workspace}/`)
           ? relativePath
           : `${workspace}/${relativePath}`;
-
-        if (remainingCharacters <= 0) {
-          observations.push({
-            tool: "read_file",
-            input: { path: filePath },
-            error: "Skipped because the total inspection source limit was reached",
-          });
-          continue;
-        }
 
         const observation = await runTool(
           "read_file",
@@ -635,6 +693,7 @@ router.post("/", async (req, res) => {
         );
 
         observations.push(observation);
+        fileObservations.push(observation);
 
         if (observation.error) {
           continue;
@@ -655,24 +714,40 @@ router.post("/", async (req, res) => {
         successfullyReadFiles++;
         toolsUsed.push("read_file");
 
-        const remainingFiles = inspectionFilePaths.length - index;
-        const fileCharacterLimit = Math.floor(
-          remainingCharacters / remainingFiles
-        );
+      }
 
-        const includedContent = readResult.content.slice(
-          0,
-          fileCharacterLimit
-        );
+      const readableObservations = fileObservations.filter(
+        (observation) =>
+          !observation.error &&
+          typeof observation.result === "object" &&
+          observation.result !== null &&
+          typeof (observation.result as { content?: unknown }).content === "string"
+      );
 
-        remainingCharacters -= includedContent.length;
+      const allocatedContents = allocateInspectionContent(
+        readableObservations.map(
+          (observation) =>
+            (observation.result as { content: string }).content
+        ),
+        MAX_INSPECTION_SOURCE_CHARS
+      );
+
+      readableObservations.forEach((observation, index) => {
+        const readResult = observation.result as {
+          path?: string;
+          content: string;
+          characters?: number;
+        };
+
+        const includedContent = allocatedContents[index];
 
         observation.result = {
           ...readResult,
           content: includedContent,
-          characters: readResult.content.length,
+          characters: readResult.characters ?? readResult.content.length,
+          sourceEvidence: extractSourceEvidence(includedContent),
         };
-      }
+      });
 
       if (successfullyReadFiles === 0) {
         finalAnswer =
@@ -685,7 +760,7 @@ router.post("/", async (req, res) => {
             observations,
             conversationHistory
           ),
-          { format: "text" }
+          { format: "text", numPredict: 700 }
         );
 
         finalAnswer = synthesis.content;

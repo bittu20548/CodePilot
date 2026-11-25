@@ -48,3 +48,82 @@ test("returns an empty array when no source files are mentioned", () => {
     []
   );
 });
+
+import { extractSourceEvidence } from "./file-inspection.utils";
+
+test("extracts imports, declarations, and uppercase constants", () => {
+  const source = `
+import { readFile } from "node:fs/promises";
+import type { Options } from "./types";
+
+export async function executeTask() {}
+class TaskRunner {}
+interface TaskOptions {}
+type TaskResult = string;
+const DEFAULT_TIMEOUT_MS = 60000;
+export const MAX_FILES = 100;
+`;
+
+  assert.deepEqual(extractSourceEvidence(source), {
+    imports: ["node:fs/promises", "./types"],
+    declarations: [
+      "executeTask",
+      "TaskRunner",
+      "TaskOptions",
+      "TaskResult",
+    ],
+    constants: ["DEFAULT_TIMEOUT_MS", "MAX_FILES"],
+  });
+});
+
+test("removes duplicate evidence and limits each category", () => {
+  const source = Array.from(
+    { length: 35 },
+    (_, index) => `export function task${index}() {}`
+  ).join("\n");
+
+  const evidence = extractSourceEvidence(source);
+
+  assert.equal(evidence.declarations.length, 30);
+  assert.equal(evidence.declarations[0], "task0");
+  assert.equal(evidence.declarations[29], "task29");
+});
+
+import { allocateInspectionContent } from "./file-inspection.utils";
+
+test("preserves every file when combined content fits the limit", () => {
+  const contents = ["a".repeat(8447), "b".repeat(3897), "c".repeat(2732)];
+
+  const allocated = allocateInspectionContent(contents, 18000);
+
+  assert.deepEqual(allocated, contents);
+});
+
+test("distributes an exceeded character budget proportionally", () => {
+  const contents = ["a".repeat(800), "b".repeat(200)];
+
+  const allocated = allocateInspectionContent(contents, 500);
+
+  assert.deepEqual(
+    allocated.map((content) => content.length),
+    [400, 100]
+  );
+  assert.equal(
+    allocated.reduce((total, content) => total + content.length, 0),
+    500
+  );
+});
+
+test("handles a zero character budget", () => {
+  assert.deepEqual(
+    allocateInspectionContent(["first", "second"], 0),
+    ["", ""]
+  );
+});
+
+test("rejects an invalid character budget", () => {
+  assert.throws(
+    () => allocateInspectionContent(["source"], -1),
+    /non-negative integer/
+  );
+});
