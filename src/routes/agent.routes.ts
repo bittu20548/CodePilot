@@ -681,7 +681,6 @@ router.post("/", async (req, res) => {
       const fileObservations: ToolObservation[] = [];
 
       for (const relativePath of inspectionFilePaths) {
-        const relativePath = inspectionFilePaths[index];
         const filePath = relativePath.startsWith(`${workspace}/`)
           ? relativePath
           : `${workspace}/${relativePath}`;
@@ -760,7 +759,11 @@ router.post("/", async (req, res) => {
             observations,
             conversationHistory
           ),
-          { format: "text", numPredict: 700 }
+          {
+            format: "text",
+            numPredict: 700,
+            numCtx: 8192,
+          }
         );
 
         finalAnswer = synthesis.content;

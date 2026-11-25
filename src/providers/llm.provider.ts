@@ -10,6 +10,7 @@ export interface ChatOptions {
   format?: "json" | "text";
   temperature?: number;
   numPredict?: number;
+  numCtx?: number;
 }
 
 export interface ChatResult {
