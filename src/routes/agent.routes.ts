@@ -7,6 +7,11 @@ import { Router } from "express";
 import { logger } from "../lib/logger";
 import { inspectSemanticSearchResult } from "../agent/semantic-search.utils";
 import { resolveConversationContext } from "../agent/conversation-context.utils";
+import { extractInspectionFilePaths } from "../agent/file-inspection.utils";
+import {
+  isCodeChangeRequest,
+  requiresSourceInspection,
+} from "../agent/request-intent.utils";
 import {
   ALLOWED_TOOLS,
   validateToolPath,
@@ -33,6 +38,7 @@ const llm = new OllamaProvider();
 
 const MAX_ANSWER_LENGTH = 3000;
 const MAX_OBSERVATION_LENGTH = 8000;
+const MAX_INSPECTION_SOURCE_CHARS = 12000;
 
 interface ToolObservation {
   tool: string;
@@ -90,20 +96,6 @@ const AGENT_TOOLS = [
   },
 ] as const;
 
-function isCodeChangeRequest(message: string): boolean {
-  const explanationRequest =
-    /\b(explain|describe|what does|how does|what is|tell me about)\b/i.test(message) &&
-    /\b(function|method|class|code|implementation|logic)\b/i.test(message);
-
-  if (explanationRequest) {
-    return false;
-  }
-
-  return /\b(add|create|implement|modify|change|update|edit|refactor|fix|remove|delete|rename|replace)\b/i.test(
-    message
-  );
-}
-
 function extractTargetFilePath(
   message: string,
   workspace: string
@@ -140,16 +132,6 @@ function extractMentionedFilePath(message: string): string | null {
   );
 
   return match?.[1] ?? null;
-}
-
-function requiresSourceInspection(message: string): boolean {
-  if (isCodeChangeRequest(message)) {
-    return false;
-  }
-
-  return /\b(implementation|implement|comments?|documented|documentation|explain|function|method|class|logic|behavior|behaviour|how does|how .* work|inspect|complete source)\b/i.test(
-    message
-  );
 }
 
 function extractSearchQuery(message: string): string | null {
@@ -527,6 +509,8 @@ router.post("/", async (req, res) => {
 
     const inspectionRequired = requiresSourceInspection(contextualMessage);
 
+    const inspectionFilePaths = extractInspectionFilePaths(contextualMessage);
+
     const observations: ToolObservation[] = [];
     const toolsUsed: string[] = [];
 
@@ -620,6 +604,92 @@ router.post("/", async (req, res) => {
           finalAnswer = synthesis.content;
           model = synthesis.model;
         }
+      }
+    } else if (inspectionFilePaths.length > 0) {
+      let remainingCharacters = MAX_INSPECTION_SOURCE_CHARS;
+      let successfullyReadFiles = 0;
+
+      for (
+        let index = 0;
+        index < inspectionFilePaths.length;
+        index++
+      ) {
+        const relativePath = inspectionFilePaths[index];
+        const filePath = relativePath.startsWith(`${workspace}/`)
+          ? relativePath
+          : `${workspace}/${relativePath}`;
+
+        if (remainingCharacters <= 0) {
+          observations.push({
+            tool: "read_file",
+            input: { path: filePath },
+            error: "Skipped because the total inspection source limit was reached",
+          });
+          continue;
+        }
+
+        const observation = await runTool(
+          "read_file",
+          { path: filePath },
+          workspace
+        );
+
+        observations.push(observation);
+
+        if (observation.error) {
+          continue;
+        }
+
+        const readResult = observation.result as {
+          path?: string;
+          content?: string;
+          characters?: number;
+        };
+
+        if (typeof readResult.content !== "string") {
+          observation.error = "Read tool returned no valid file content";
+          observation.result = undefined;
+          continue;
+        }
+
+        successfullyReadFiles++;
+        toolsUsed.push("read_file");
+
+        const remainingFiles = inspectionFilePaths.length - index;
+        const fileCharacterLimit = Math.floor(
+          remainingCharacters / remainingFiles
+        );
+
+        const includedContent = readResult.content.slice(
+          0,
+          fileCharacterLimit
+        );
+
+        remainingCharacters -= includedContent.length;
+
+        observation.result = {
+          ...readResult,
+          content: includedContent,
+          characters: readResult.content.length,
+        };
+      }
+
+      if (successfullyReadFiles === 0) {
+        finalAnswer =
+          "I could not read any of the explicitly requested files. No source-based explanation can be verified. Check the file paths and selected workspace.";
+      } else {
+        const synthesis = await llm.chat(
+          buildSynthesisMessages(
+            contextualMessage,
+            workspace,
+            observations,
+            conversationHistory
+          ),
+          { format: "text" }
+        );
+
+        finalAnswer = synthesis.content;
+        model = synthesis.model;
       }
     } else if (inspectionRequired) {
       const query =

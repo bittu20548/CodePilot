@@ -11,6 +11,12 @@ export function isCodeChangeRequest(message: string): boolean {
     return false;
   }
 
+  // Questions about how to fix something are requests for guidance,
+  // not instructions to modify files.
+  if (/\bhow\b.{0,30}\bfix\b/i.test(message)) {
+    return false;
+  }
+
   const explicitChangeInstruction =
     /\b(?:add|create|implement|modify|change|update|edit|refactor|remove|delete|rename|replace)\b/i.test(
       message
