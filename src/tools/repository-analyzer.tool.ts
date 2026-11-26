@@ -368,31 +368,37 @@ export const repositoryAnalyzerTool = {
   async execute(input: unknown) {
     const {
       path: projectPath,
-      targetFile = "user.js",
+      targetFile,
       targetSymbol,
     } = schema.parse(input);
 
-    // Reject absolute paths before combining them with the project path.
-    if (
-      targetFile.startsWith("/") ||
-      targetFile.startsWith("\\") ||
-      /^[A-Za-z]:[\\/]/.test(targetFile)
-    ) {
-      throw new Error("Invalid target file path");
+    if (targetSymbol && !targetFile) {
+      throw new Error("targetFile is required when targetSymbol is provided");
     }
 
-    // Validate the target path using the existing workspace security utility.
-    // ENOENT is allowed so that unknown files can still return exists: false.
-    try {
-      await resolveWorkspacePath(`${projectPath}/${targetFile}`);
-    } catch (error) {
-      const errorCode =
-        typeof error === "object" && error !== null && "code" in error
-          ? error.code
-          : undefined;
+    if (targetFile) {
+      // Reject absolute paths before combining them with the project path.
+      if (
+        targetFile.startsWith("/") ||
+        targetFile.startsWith("\\") ||
+        /^[A-Za-z]:[\\/]/.test(targetFile)
+      ) {
+        throw new Error("Invalid target file path");
+      }
 
-      if (errorCode !== "ENOENT") {
-        throw error;
+      // Validate the target path using the existing workspace security utility.
+      // ENOENT is allowed so unknown files can return exists: false.
+      try {
+        await resolveWorkspacePath(`${projectPath}/${targetFile}`);
+      } catch (error) {
+        const errorCode =
+          typeof error === "object" && error !== null && "code" in error
+            ? error.code
+            : undefined;
+
+        if (errorCode !== "ENOENT") {
+          throw error;
+        }
       }
     }
 
@@ -439,16 +445,17 @@ export const repositoryAnalyzerTool = {
         : null;
 
     // Existing file-level impact analysis.
-    const impactAnalysis = dependencyGraph
-      ? analyzeImpact(dependencyGraph, targetFile)
-      : null;
+    const impactAnalysis =
+      dependencyGraph && targetFile
+        ? analyzeImpact(dependencyGraph, targetFile)
+        : null;
 
     // New symbol-level impact analysis.
     const symbolGraph =
       imports?.symbolAnalysis?.dependencyGraph ?? null;
 
     const symbolImpactAnalysis =
-      symbolGraph && targetSymbol
+      symbolGraph && targetFile && targetSymbol
         ? analyzeSymbolImpact(
             symbolGraph,
             targetFile,

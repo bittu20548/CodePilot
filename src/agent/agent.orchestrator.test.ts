@@ -423,3 +423,87 @@ test("records a timeout when a tool takes too long", async () => {
   assert.equal(result.toolsUsed.length, 0);
   assert.equal(result.finalAnswer, "The tool timed out.");
 });
+
+
+test("retries one malformed model response without consuming a tool call", async () => {
+  const responses = [
+    { model: "fake-model", content: "This is not JSON" },
+    toolResponse("list_files", { path: "demo-project" }),
+    {
+      model: "fake-model",
+      content: JSON.stringify({
+        action: "final",
+        answer: "Repository inspected.",
+      }),
+    },
+  ];
+
+  let llmCalls = 0;
+  let toolCalls = 0;
+
+  const result = await runAgentLoop({
+    llm: {
+      chat: async () => {
+        llmCalls++;
+        const response = responses.shift();
+        if (!response) throw new Error("Unexpected LLM call");
+        return response;
+      },
+    },
+    conversation: [],
+    message: "Inspect the project",
+    workspace: "demo-project",
+    requireToolCall: true,
+    runTool: async (tool, input) => {
+      toolCalls++;
+      return { tool, input, result: { files: ["index.js"] } };
+    },
+    prepareToolResult: (_tool, value) => value,
+    serializeObservation: JSON.stringify,
+    buildSynthesisMessages: () => {
+      throw new Error("Synthesis should not run");
+    },
+    validateFinalAnswer: (content) => content,
+  });
+
+  assert.equal(llmCalls, 3);
+  assert.equal(toolCalls, 1);
+  assert.deepEqual(result.toolsUsed, ["list_files"]);
+  assert.equal(result.finalAnswer, "Repository inspected.");
+});
+
+test("returns a safe fallback when the model remains malformed after retry", async () => {
+  let llmCalls = 0;
+  let toolCalls = 0;
+
+  const result = await runAgentLoop({
+    llm: {
+      chat: async () => {
+        llmCalls++;
+        return { model: "fake-model", content: "Still not JSON" };
+      },
+    },
+    conversation: [],
+    message: "Inspect the project",
+    workspace: "demo-project",
+    requireToolCall: true,
+    runTool: async (tool, input) => {
+      toolCalls++;
+      return { tool, input, result: {} };
+    },
+    prepareToolResult: (_tool, value) => value,
+    serializeObservation: JSON.stringify,
+    buildSynthesisMessages: () => {
+      throw new Error("Synthesis must not run without evidence");
+    },
+    validateFinalAnswer: (content) => content,
+  });
+
+  assert.equal(llmCalls, 2);
+  assert.equal(toolCalls, 0);
+  assert.equal(result.observations.length, 0);
+  assert.equal(
+    result.finalAnswer,
+    "I could not gather verified workspace evidence, so I cannot provide a reliable answer."
+  );
+});

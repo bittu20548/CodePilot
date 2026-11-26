@@ -35,6 +35,21 @@ export function requiresSourceInspection(message: string): boolean {
     return false;
   }
 
+  // Repository-wide architecture questions should reach the autonomous
+  // agent, which can select analyze_repository instead of searching
+  // for a single source declaration.
+  const repositoryLevelAnalysis =
+    /\b(?:architecture|architectural overview|repository analysis|codebase analysis|project structure|dependency graph|entry points|import\/export relationships)\b/i.test(
+      message
+    ) ||
+    /\b(?:analy[sz]e|review|understand|explain|describe|map|summari[sz]e)\b.{0,60}\b(?:repository|repo|codebase|project)\b/i.test(
+      message
+    );
+
+  if (repositoryLevelAnalysis) {
+    return false;
+  }
+
   return /\b(implementation|comments?|documented|documentation|explain|describe|function|method|class|logic|behavior|behaviour|inspect|review|analyze|understand|how does|what does|what is|complete source)\b/i.test(
     message
   );

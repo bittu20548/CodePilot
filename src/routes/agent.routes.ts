@@ -99,6 +99,16 @@ const AGENT_TOOLS = [
       instruction: "Detailed instruction describing the requested code change.",
     },
   },
+  {
+    name: "analyze_repository",
+    description:
+      "Perform read-only repository architecture analysis. Reports project structure, dependencies, entry points, imports and exports. Optionally analyzes the impact of a target file or symbol. Does not modify files or run tests.",
+    parameters: {
+      path: "Workspace-relative project directory path, including the workspace prefix.",
+      targetFile: "Optional workspace-relative file path for file impact analysis.",
+      targetSymbol: "Optional symbol name for symbol impact analysis. Requires targetFile.",
+    },
+  },
 ] as const;
 
 function extractTargetFilePath(

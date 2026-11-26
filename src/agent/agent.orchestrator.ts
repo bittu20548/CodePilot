@@ -95,13 +95,45 @@ export async function runAgentLoop(
 
   let finalAnswer = "";
   let model = "unknown";
+  let malformedResponseRetries = 0;
 
   for (let step = 0; step < MAX_TOOL_CALLS; step++) {
     const aiResult = await llm.chat(conversation);
 
     model = aiResult.model;
 
-    const action = parseAgentAction(aiResult.content);
+    let action;
+
+    try {
+      action = parseAgentAction(aiResult.content);
+    } catch {
+      if (malformedResponseRetries < 1) {
+        malformedResponseRetries++;
+
+        conversation.push({
+          role: "assistant",
+          content: aiResult.content,
+        });
+
+        conversation.push({
+          role: "user",
+          content: `
+Your previous response was invalid.
+Return exactly one valid JSON object using the required agent format.
+Choose only an available tool or provide a final answer.
+Do not include Markdown fences or explanatory text outside the JSON object.
+`,
+        });
+
+        // A formatting retry must not consume a tool-call slot.
+        step--;
+        continue;
+      }
+
+      // Do not execute anything from an invalid response.
+      // Continue to synthesis only if verified tool evidence exists.
+      break;
+    }
 
     if (action.action === "final") {
       const hasSuccessfulObservation = observations.some(
