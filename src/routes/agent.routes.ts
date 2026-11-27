@@ -1032,8 +1032,8 @@ ${workspace}
         workspace,
         requireToolCall: true,
 
-        runTool: (tool, input) =>
-          runTool(tool, input, workspace),
+        runTool: (tool, input, signal) =>
+          runTool(tool, input, workspace, signal),
 
         prepareToolResult,
         serializeObservation,

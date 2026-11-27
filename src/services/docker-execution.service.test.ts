@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createSandboxWorkspace } from "./docker-sandbox.service";
 import { executeInDockerSandbox } from "./docker-execution.service";
@@ -126,6 +127,67 @@ test("times out and cleans up a running Docker test container", async () => {
   } finally {
     if (snapshot) await snapshot.cleanup();
 
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("aborts and cleans up a running Docker test container", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-abort-")
+  );
+
+  let snapshot: Awaited<ReturnType<typeof createSandboxWorkspace>> | undefined;
+  const controller = new AbortController();
+  const abortReason = new Error("Test cancellation requested");
+  let containerName: string | undefined;
+
+  try {
+    await fs.writeFile(
+      path.join(fixture, "package.json"),
+      JSON.stringify({
+        name: "docker-abort-test",
+        version: "1.0.0",
+        scripts: {
+          test: "node -e 'setInterval(() => {}, 1000)'",
+        },
+      })
+    );
+
+    snapshot = await createSandboxWorkspace(
+      path.relative(workspaceRoot, fixture)
+    );
+
+    const execution = executeInDockerSandbox(snapshot.path, {
+      timeoutMs: 30_000,
+      stopTimeoutSeconds: 1,
+      signal: controller.signal,
+      onContainerName: (name) => {
+        containerName = name;
+      },
+    });
+
+    setTimeout(() => controller.abort(abortReason), 1_000);
+
+    await assert.rejects(execution, (error) => {
+      assert.equal(error, abortReason);
+      return true;
+    });
+
+    assert.ok(containerName, "Docker container name should be captured");
+
+    const remainingContainers = execFileSync(
+      "docker",
+      ["ps", "-aq", "--filter", `name=^/${containerName}$`],
+      { encoding: "utf8" }
+    ).trim();
+
+    assert.equal(
+      remainingContainers,
+      "",
+      "Aborted Docker test must leave its container behind neither running nor stopped"
+    );
+  } finally {
+    if (snapshot) await snapshot.cleanup();
     await fs.rm(fixture, { recursive: true, force: true });
   }
 });

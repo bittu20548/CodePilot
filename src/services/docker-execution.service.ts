@@ -20,6 +20,7 @@ export interface DockerExecutionOptions {
   timeoutMs?: number;
   stopTimeoutSeconds?: number;
   signal?: AbortSignal;
+  onContainerName?: (name: string) => void;
 }
 
 export interface DockerExecutionResult {
@@ -233,6 +234,7 @@ export async function executeInDockerSandbox(
 
   const safeSnapshot = await validateSnapshot(snapshotPath);
   const containerName = `codepilot-test-${randomUUID()}`;
+  options.onContainerName?.(containerName);
 
   const args = [
     "run",
