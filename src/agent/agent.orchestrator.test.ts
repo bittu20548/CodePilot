@@ -5,6 +5,7 @@ import {
   runAgentLoop,
   MAX_TOOL_CALLS,
   LLMTimeoutError,
+  chatWithTimeout,
 } from "./agent.orchestrator";
 
 import type { ChatMessage } from "../providers/llm.provider";
@@ -608,4 +609,57 @@ test("aborts an LLM synthesis request when its timeout expires", async () => {
   assert.equal(llmCalls, 3);
   assert.ok(synthesisSignal);
   assert.equal(synthesisSignal.aborted, true);
+});
+
+
+test("aborts an LLM request when an external signal is cancelled", async () => {
+  const controller = new AbortController();
+  let capturedSignal: AbortSignal | undefined;
+
+  const operation = chatWithTimeout(
+    {
+      chat: async (_messages, options) => {
+        capturedSignal = options?.signal;
+        return new Promise(() => {});
+      },
+    },
+    [{ role: "user", content: "Explain this code" }],
+    180_000,
+    { signal: controller.signal }
+  );
+
+  controller.abort(new Error("Client disconnected"));
+
+  await assert.rejects(
+    operation,
+    /Client disconnected/
+  );
+
+  assert.ok(capturedSignal);
+  assert.equal(capturedSignal.aborted, true);
+});
+
+
+test("rejects an already-aborted external signal before calling the LLM", async () => {
+  const controller = new AbortController();
+  controller.abort(new Error("Client disconnected"));
+
+  let chatCalled = false;
+
+  await assert.rejects(
+    chatWithTimeout(
+      {
+        chat: async () => {
+          chatCalled = true;
+          return { content: "unexpected", model: "test-model" };
+        },
+      },
+      [{ role: "user", content: "Explain this code" }],
+      180_000,
+      { signal: controller.signal }
+    ),
+    /Client disconnected/
+  );
+
+  assert.equal(chatCalled, false);
 });

@@ -65,24 +65,56 @@ export async function chatWithTimeout(
   options: ChatOptions = {}
 ) {
   const controller = new AbortController();
+  const externalSignal = options.signal;
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let abortHandler: (() => void) | undefined;
+
+  if (externalSignal?.aborted) {
+    throw externalSignal.reason ?? new Error("LLM request aborted");
+  }
 
   try {
+    const cancellation = new Promise<never>((_, reject) => {
+      if (!externalSignal) return;
+
+      abortHandler = () => {
+        const reason =
+          externalSignal.reason ?? new Error("LLM request aborted");
+
+        controller.abort(reason);
+        reject(reason);
+      };
+
+      if (externalSignal.aborted) {
+        abortHandler();
+      } else {
+        externalSignal.addEventListener("abort", abortHandler, {
+          once: true,
+        });
+      }
+    });
+
     return await Promise.race([
       llm.chat(messages, {
         ...options,
         signal: controller.signal,
       }),
+      cancellation,
       new Promise<never>((_, reject) => {
         timeout = setTimeout(() => {
-          controller.abort();
-          reject(new LLMTimeoutError(timeoutMs));
+          const error = new LLMTimeoutError(timeoutMs);
+          controller.abort(error);
+          reject(error);
         }, timeoutMs);
       }),
     ]);
   } finally {
     if (timeout) {
       clearTimeout(timeout);
+    }
+
+    if (externalSignal && abortHandler) {
+      externalSignal.removeEventListener("abort", abortHandler);
     }
   }
 }
