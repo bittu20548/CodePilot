@@ -6,6 +6,7 @@ import { previewFileEditTool } from "./preview-file-edit.tool";
 import { applyFileEditTool } from "./apply-file-edit.tool";
 import { runTestsTool } from "./run-tests.tool";
 import { proposeFileEditTool } from "./propose-file-edit.tool";
+import { proposeChangePlanTool } from "./propose-change-plan.tool";
 import { analyzeTestFailureTool } from "./analyze-test-failure.tool";
 import { projectAnalyzerTool } from "./project-analyzer.tool";
 import { dependencyAnalyzerTool } from "./dependency-analyzer.tool";
@@ -39,6 +40,7 @@ tools.set(analyzeTestFailureTool.name, analyzeTestFailureTool);
 tools.set(previewFileEditTool.name, previewFileEditTool);
 tools.set(applyFileEditTool.name, applyFileEditTool);
 tools.set(proposeFileEditTool.name, proposeFileEditTool);
+tools.set(proposeChangePlanTool.name, proposeChangePlanTool);
 
 // Repository intelligence tools
 tools.set(projectAnalyzerTool.name, projectAnalyzerTool);

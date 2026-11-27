@@ -2,6 +2,11 @@ import { Router } from "express";
 import { z } from "zod";
 import { executeTool } from "../tools/tool.registry";
 import {
+  getPendingChangePlan,
+  deletePendingChangePlan,
+} from "../tools/pending-change-plan.store";
+import { applyMultipleFileEdits } from "../services/multi-file-edit.service";
+import {
   getPendingProposal,
   deletePendingProposal,
 } from "../tools/pending-proposal.store";
@@ -296,6 +301,159 @@ router.post("/reject-file-edit", async (req, res) => {
         error instanceof Error
           ? error.message
           : "Failed to reject proposal.",
+    });
+  }
+});
+
+
+// Approve and apply a pending multi-file change plan.
+router.post("/approve-change-plan", async (req, res) => {
+  try {
+    const schema = z.object({
+      planId: z.string().uuid(),
+    });
+
+    const { planId } = schema.parse(req.body);
+    const plan = getPendingChangePlan(planId);
+
+    if (!plan) {
+      return res.status(404).json({
+        success: false,
+        error: "Change plan not found or expired.",
+      });
+    }
+
+    // Consume the plan before applying to prevent duplicate approval.
+    deletePendingChangePlan(planId);
+
+    // Defense in depth: every file must belong to the stored workspace.
+    if (
+      plan.files.some(
+        (file) => !file.path.startsWith(`${plan.workspace}/`)
+      )
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: "Change plan contains a file outside its workspace.",
+      });
+    }
+
+    let result;
+
+    try {
+      result = await applyMultipleFileEdits(
+        plan.files.map((file) => ({
+          path: file.path,
+          content: file.proposedContent,
+          expectedOriginalHash: file.originalHash,
+        }))
+      );
+    } catch (error) {
+      return res.status(409).json({
+        success: false,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Failed to apply the approved change plan.",
+        planConsumed: true,
+        retry: "Generate a new change plan before trying again.",
+      });
+    }
+
+    // Run project tests only after all planned edits have been applied.
+    let tests;
+
+    try {
+      tests = await executeTool("run_tests", {
+        path: plan.workspace,
+      });
+    } catch (error) {
+      return res.status(500).json({
+        success: false,
+        data: {
+          planId,
+          result,
+          tests: {
+            status: "execution_error",
+            passed: false,
+            message:
+              error instanceof Error
+                ? error.message
+                : "Test execution failed.",
+          },
+          changesRemainApplied: true,
+        },
+      });
+    }
+
+    const testData = tests as {
+      status?: string;
+      passed?: boolean;
+    };
+
+    if (testData.passed === true) {
+      resetRepairAttempts(plan.workspace);
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        planId,
+        result,
+        tests,
+        changesRemainApplied: true,
+        automaticRepair: false,
+        message:
+          testData.passed === true
+            ? "Change plan applied and tests passed."
+            : "Change plan applied, but tests did not pass. The changes remain applied and require manual review or a new repair proposal.",
+      },
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "Failed to approve change plan.",
+    });
+  }
+});
+
+// Reject a pending multi-file change plan.
+router.post("/reject-change-plan", async (req, res) => {
+  try {
+    const schema = z.object({
+      planId: z.string().uuid(),
+    });
+
+    const { planId } = schema.parse(req.body);
+    const plan = getPendingChangePlan(planId);
+
+    if (!plan) {
+      return res.status(404).json({
+        success: false,
+        error: "Change plan not found or expired.",
+      });
+    }
+
+    deletePendingChangePlan(planId);
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        planId,
+        rejected: true,
+        message: "Change plan rejected. No files were modified.",
+      },
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "Failed to reject change plan.",
     });
   }
 });

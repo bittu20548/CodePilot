@@ -96,12 +96,12 @@ const AGENT_TOOLS = [
     },
   },
   {
-    name: "propose_file_edit",
+    name: "propose_change_plan",
     description:
-      "Generate a proposed code edit and preview its diff. Never modifies the original file.",
+      "Create a structured multi-file change plan with proposed content, original hashes, and diffs. Never modifies files. Requires explicit user approval before application.",
     parameters: {
-      path: "Workspace-relative file path, including workspace prefix.",
-      instruction: "Detailed instruction describing the requested code change.",
+      workspace: "The exact selected workspace name.",
+      instruction: "Detailed description of the requested code change. Identify all affected existing files.",
     },
   },
   {
@@ -587,7 +587,20 @@ async function runTool(
     throw new Error(`Unavailable tool: ${tool}`);
   }
 
-  validateToolPath(input, workspace);
+  if (tool === "propose_change_plan") {
+    if (input.workspace !== workspace) {
+      throw new Error(
+        "Change-plan workspace must match the selected workspace."
+      );
+    }
+
+    validateToolPath(
+      { path: input.workspace },
+      workspace
+    );
+  } else {
+    validateToolPath(input, workspace);
+  }
 
   try {
     const result = await executeTool(tool, input, { signal });
@@ -675,53 +688,55 @@ router.post("/", async (req, res) => {
     let model = "deterministic-source-inspector";
 
     if (codeChangeRequested) {
-      const targetPath = extractTargetFilePath(contextualMessage, workspace);
+      const proposalObservation = await runTool(
+        "propose_change_plan",
+        {
+          workspace,
+          instruction: contextualMessage,
+        },
+        workspace
+      );
 
-      if (!targetPath) {
+      observations.push(proposalObservation);
+
+      if (proposalObservation.error) {
         finalAnswer =
-          "I can prepare a code-change proposal, but I could not identify the target file. Please include its file path in your request.";
+          `Could not prepare the multi-file change plan: ${proposalObservation.error}`;
       } else {
-        const proposalObservation = await runTool(
-          "propose_file_edit",
-          {
-            path: targetPath,
-            instruction: contextualMessage,
-          },
-          workspace
+        toolsUsed.push("propose_change_plan");
+
+        const plan = proposalObservation.result as {
+          planId?: string;
+          fileCount?: number;
+          files?: Array<{
+            path?: string;
+            diff?: string;
+          }>;
+          message?: string;
+          applied?: boolean;
+        };
+
+        const filePreviews = (plan.files ?? []).map((file) =>
+          [
+            `File: ${file.path ?? "Unknown"}`,
+            file.diff ? `Diff:\\n${file.diff}` : "No diff available.",
+          ].join("\\n")
         );
 
-        observations.push(proposalObservation);
-
-        if (proposalObservation.error) {
-          finalAnswer =
-            `Could not prepare the proposed edit: ${proposalObservation.error}`;
-        } else {
-          toolsUsed.push("propose_file_edit");
-
-          const proposal = proposalObservation.result as {
-            path?: string;
-            message?: string;
-            applied?: boolean;
-            preview?: {
-              diff?: string;
-            };
-          };
-
-          finalAnswer = [
-            proposal.message ??
-              `Prepared a proposed edit for ${proposal.path ?? targetPath}.`,
-            proposal.preview?.diff
-              ? `Preview diff:\n${proposal.preview.diff}`
-              : "",
-            proposal.applied === false
-              ? "The original file has not been modified. Explicit approval is required before applying this change."
-              : "",
-          ]
-            .filter(Boolean)
-            .join("\n\n");
-        }
+        finalAnswer = [
+          plan.message ??
+            "A multi-file change plan has been prepared.",
+          `Plan ID: ${plan.planId ?? "Unavailable"}`,
+          `Files included: ${plan.fileCount ?? plan.files?.length ?? 0}`,
+          ...filePreviews,
+          plan.applied === false
+            ? "No files have been modified. Explicit approval is required before applying this plan."
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\\n\\n");
       }
-    } else if (semanticSearchRequested) {
+    } else if (semanticSearchRequested) {    } else if (semanticSearchRequested) {
       const semanticObservation = await runTool(
         "semantic_search",
         {
@@ -984,10 +999,11 @@ Rules:
 6. Never claim that files were modified or tests executed.
 7. Do not repeat the same tool with identical input.
 8. Maximum five tool calls.
-9. When the user requests a code change, use propose_file_edit.
-10. For propose_file_edit, provide the complete workspace-relative file path, including the workspace prefix, and a clear instruction.
-11. A proposal is NOT an applied change. Clearly tell the user that approval is required.
-12. Never attempt to apply file edits. No apply tool is available to you.
+9. When the user requests a code change, use propose_change_plan.
+10. Set the workspace parameter to exactly the selected workspace: "${workspace}".
+11. Include every affected existing file in the plan and provide a clear instruction for each change.
+12. A change plan is NOT an applied change. Clearly tell the user that explicit approval is required.
+13. Never attempt to apply file edits. No apply tool is available to you.
 
 Return exactly one JSON object.
 
