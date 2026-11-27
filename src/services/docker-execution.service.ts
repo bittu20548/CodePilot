@@ -19,6 +19,7 @@ const IMAGE = "node:22-alpine";
 export interface DockerExecutionOptions {
   timeoutMs?: number;
   stopTimeoutSeconds?: number;
+  signal?: AbortSignal;
 }
 
 export interface DockerExecutionResult {
@@ -226,6 +227,10 @@ export async function executeInDockerSandbox(
 ): Promise<DockerExecutionResult> {
   const { timeoutMs, stopTimeoutSeconds } = validateOptions(options);
 
+  if (options.signal?.aborted) {
+    throw options.signal.reason ?? new Error("Docker test execution aborted");
+  }
+
   const safeSnapshot = await validateSnapshot(snapshotPath);
   const containerName = `codepilot-test-${randomUUID()}`;
 
@@ -275,6 +280,18 @@ export async function executeInDockerSandbox(
     let settled = false;
     let stopPromise: Promise<void> | undefined;
 
+    const cleanup = () => {
+      clearTimeout(timeout);
+      options.signal?.removeEventListener("abort", abortHandler);
+    };
+
+    const abortHandler = () => {
+      stopPromise ??= stopContainer(
+        containerName,
+        stopTimeoutSeconds
+      );
+    };
+
     const appendOutput = (
       current: string,
       chunk: Buffer
@@ -309,17 +326,24 @@ export async function executeInDockerSandbox(
     const timeout = setTimeout(() => {
       timedOut = true;
 
-      stopPromise = stopContainer(
+      stopPromise ??= stopContainer(
         containerName,
         stopTimeoutSeconds
       );
     }, timeoutMs);
 
+    options.signal?.addEventListener("abort", abortHandler, { once: true });
+
+    if (options.signal?.aborted) {
+      abortHandler();
+    }
+
     child.once("error", async (error) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timeout);
+      cleanup();
 
+      await stopPromise;
       await removeContainer(containerName);
       reject(error);
     });
@@ -327,13 +351,21 @@ export async function executeInDockerSandbox(
     child.once("close", async (exitCode) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timeout);
+      cleanup();
 
       if (stopPromise) {
         await stopPromise;
       }
 
       await removeContainer(containerName);
+
+      if (options.signal?.aborted) {
+        reject(
+          options.signal.reason ??
+            new Error("Docker test execution aborted")
+        );
+        return;
+      }
 
       const passed = exitCode === 0 && !timedOut;
 

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { resolveWorkspacePath } from "../security/workspace";
 import { createSandboxWorkspace } from "../services/docker-sandbox.service";
 import { executeInDockerSandbox } from "../services/docker-execution.service";
+import type { ToolExecutionOptions } from "./tool.types";
 
 const schema = z.object({
   path: z.string().min(1).max(500),
@@ -11,7 +12,7 @@ const schema = z.object({
 
 const TIMEOUT_MS = 60_000;
 
-export interface RunTestsOptions {
+export interface RunTestsOptions extends ToolExecutionOptions {
   timeoutMs?: number;
   stopTimeoutSeconds?: number;
 }
@@ -83,6 +84,7 @@ export const runTestsTool = {
       const result = await executeInDockerSandbox(snapshot.path, {
         timeoutMs: options.timeoutMs ?? TIMEOUT_MS,
         stopTimeoutSeconds: options.stopTimeoutSeconds ?? 2,
+        signal: options.signal,
       });
 
       return {

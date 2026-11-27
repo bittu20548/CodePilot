@@ -1,4 +1,4 @@
-import type { ChatMessage, LLMProvider } from "../providers/llm.provider";
+import type { ChatMessage, ChatOptions, LLMProvider } from "../providers/llm.provider";
 import { parseAgentAction } from "./agent.utils";
 
 export const MAX_TOOL_CALLS = 5;
@@ -17,10 +17,12 @@ interface AgentOrchestratorOptions {
   workspace: string;
   requireToolCall?: boolean;
   toolTimeoutMs?: number;
+  llmTimeoutMs?: number;
 
   runTool: (
     tool: string,
-    input: Record<string, unknown>
+    input: Record<string, unknown>,
+    signal?: AbortSignal
   ) => Promise<ToolObservation>;
 
   prepareToolResult: (
@@ -46,22 +48,63 @@ export interface AgentOrchestratorResult {
   toolsUsed: string[];
 }
 
-export const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
+export class LLMTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`LLM request timed out after ${timeoutMs} ms`);
+    this.name = "LLMTimeoutError";
+  }
+}
 
-async function withTimeout<T>(
-  operation: Promise<T>,
-  timeoutMs: number
-): Promise<T> {
+export const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
+export const DEFAULT_LLM_TIMEOUT_MS = 90_000;
+
+export async function chatWithTimeout(
+  llm: Pick<LLMProvider, "chat">,
+  messages: ChatMessage[],
+  timeoutMs: number,
+  options: ChatOptions = {}
+) {
+  const controller = new AbortController();
   let timeout: ReturnType<typeof setTimeout> | undefined;
 
   try {
     return await Promise.race([
-      operation,
+      llm.chat(messages, {
+        ...options,
+        signal: controller.signal,
+      }),
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => {
+          controller.abort();
+          reject(new LLMTimeoutError(timeoutMs));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timeout) {
+      clearTimeout(timeout);
+    }
+  }
+}
+
+async function withTimeout<T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number
+): Promise<T> {
+  const controller = new AbortController();
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    return await Promise.race([
+      operation(controller.signal),
       new Promise<T>((_, reject) => {
         timeout = setTimeout(() => {
-          reject(
-            new Error(`Tool execution timed out after ${timeoutMs} ms`)
+          const error = new Error(
+            `Tool execution timed out after ${timeoutMs} ms`
           );
+
+          controller.abort(error);
+          reject(error);
         }, timeoutMs);
       }),
     ]);
@@ -82,6 +125,7 @@ export async function runAgentLoop(
     workspace,
     requireToolCall = false,
     toolTimeoutMs = DEFAULT_TOOL_TIMEOUT_MS,
+    llmTimeoutMs = DEFAULT_LLM_TIMEOUT_MS,
     runTool,
     prepareToolResult,
     serializeObservation,
@@ -98,7 +142,11 @@ export async function runAgentLoop(
   let malformedResponseRetries = 0;
 
   for (let step = 0; step < MAX_TOOL_CALLS; step++) {
-    const aiResult = await llm.chat(conversation);
+    const aiResult = await chatWithTimeout(
+      llm,
+      conversation,
+      llmTimeoutMs
+    );
 
     model = aiResult.model;
 
@@ -181,7 +229,7 @@ Use existing observations to provide a final answer.
 
     try {
       observation = await withTimeout(
-        runTool(action.tool, action.input),
+        (signal) => runTool(action.tool, action.input, signal),
         toolTimeoutMs
       );
     } catch (error) {
@@ -240,7 +288,11 @@ Use this evidence to decide your next action.
       observations
     );
 
-    const finalResult = await llm.chat(synthesisMessages);
+    const finalResult = await chatWithTimeout(
+      llm,
+      synthesisMessages,
+      llmTimeoutMs
+    );
 
     model = finalResult.model;
     finalAnswer = validateFinalAnswer(finalResult.content);

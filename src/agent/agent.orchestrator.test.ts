@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   runAgentLoop,
   MAX_TOOL_CALLS,
+  LLMTimeoutError,
 } from "./agent.orchestrator";
 
 import type { ChatMessage } from "../providers/llm.provider";
@@ -21,6 +22,18 @@ function toolResponse(
     }),
   };
 }
+
+test("creates a recognizable LLM timeout error", () => {
+  const error = new LLMTimeoutError(90_000);
+
+  assert.ok(error instanceof Error);
+  assert.ok(error instanceof LLMTimeoutError);
+  assert.equal(error.name, "LLMTimeoutError");
+  assert.equal(
+    error.message,
+    "LLM request timed out after 90000 ms"
+  );
+});
 
 test("executes no more than five tool calls", async () => {
   const responses = [
@@ -506,4 +519,93 @@ test("returns a safe fallback when the model remains malformed after retry", asy
     result.finalAnswer,
     "I could not gather verified workspace evidence, so I cannot provide a reliable answer."
   );
+});
+
+test("aborts an LLM request when the configured timeout expires", async () => {
+  let capturedSignal: AbortSignal | undefined;
+
+  const operation = runAgentLoop({
+    llm: {
+      chat: async (_messages, options) => {
+        capturedSignal = options?.signal;
+
+        // Simulate a request that never completes on its own.
+        return new Promise(() => {});
+      },
+    },
+
+    conversation: [],
+    message: "Inspect the workspace",
+    workspace: "demo-project",
+    llmTimeoutMs: 10,
+
+    runTool: async (tool, input) => ({
+      tool,
+      input,
+      result: {},
+    }),
+
+    prepareToolResult: (_tool, value) => value,
+    serializeObservation: JSON.stringify,
+    buildSynthesisMessages: () => [],
+    validateFinalAnswer: (content) => content,
+  });
+
+  await assert.rejects(
+    operation,
+    /LLM request timed out after 10 ms/
+  );
+
+  assert.ok(capturedSignal);
+  assert.equal(capturedSignal.aborted, true);
+});
+
+test("aborts an LLM synthesis request when its timeout expires", async () => {
+  let llmCalls = 0;
+  let synthesisSignal: AbortSignal | undefined;
+
+  const operation = runAgentLoop({
+    llm: {
+      chat: async (_messages, options) => {
+        llmCalls++;
+
+        if (llmCalls <= 2) {
+          return {
+            model: "fake-model",
+            content: "Invalid response",
+          };
+        }
+
+        synthesisSignal = options?.signal;
+        return new Promise(() => {});
+      },
+    },
+
+    conversation: [],
+    message: "Inspect the workspace",
+    workspace: "demo-project",
+    llmTimeoutMs: 10,
+
+    runTool: async (tool, input) => ({
+      tool,
+      input,
+      result: {},
+    }),
+
+    prepareToolResult: (_tool, value) => value,
+    serializeObservation: JSON.stringify,
+    buildSynthesisMessages: () => [
+      { role: "user", content: "Summarize evidence" },
+    ],
+    validateFinalAnswer: (content) => content,
+  });
+
+  await assert.rejects(
+    operation,
+    /LLM request timed out after 10 ms/
+  );
+
+  assert.equal(llmCalls, 3);
+  assert.ok(synthesisSignal);
+  assert.equal(synthesisSignal.aborted, true);
 });

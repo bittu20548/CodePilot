@@ -13,6 +13,7 @@ import { entryPointAnalyzerTool } from "./entry-point-analyzer.tool";
 import { importExportAnalyzerTool } from "./import-export-analyzer.tool";
 import { repositoryAnalyzerTool } from "./repository-analyzer.tool";
 import { semanticSearchTool } from "./semantic-search.tool";
+import type { ToolExecutionOptions } from "./tool.types";
 
 interface ToolDefinition {
   name: string;
@@ -20,7 +21,7 @@ interface ToolDefinition {
   schema: {
     parse: (input: unknown) => unknown;
   };
-  execute: (input: unknown) => Promise<unknown>;
+  execute: (input: unknown, options?: ToolExecutionOptions) => Promise<unknown>;
 }
 
 const tools = new Map<string, ToolDefinition>();
@@ -49,7 +50,8 @@ tools.set(semanticSearchTool.name, semanticSearchTool);
 
 export async function executeTool(
   name: string,
-  input: unknown
+  input: unknown,
+  options: ToolExecutionOptions = {}
 ): Promise<unknown> {
   const tool = tools.get(name);
 
@@ -59,7 +61,7 @@ export async function executeTool(
 
   const validatedInput = tool.schema.parse(input);
 
-  return tool.execute(validatedInput);
+  return tool.execute(validatedInput, options);
 }
 
 export function getAvailableTools() {

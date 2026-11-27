@@ -11,6 +11,7 @@ export interface ChatOptions {
   temperature?: number;
   numPredict?: number;
   numCtx?: number;
+  signal?: AbortSignal;
 }
 
 export interface ChatResult {

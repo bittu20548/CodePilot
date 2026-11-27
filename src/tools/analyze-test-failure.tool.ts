@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { OllamaProvider } from "../providers/ollama.provider";
+import type { ToolExecutionOptions } from "./tool.types";
 
 const analyzeTestFailureSchema = z.object({
   project: z.string().min(1).max(200),
@@ -29,7 +30,7 @@ export const analyzeTestFailureTool = {
 
   schema: analyzeTestFailureSchema,
 
-  async execute(input: unknown) {
+  async execute(input: unknown, options: ToolExecutionOptions = {}) {
     const testResult = analyzeTestFailureSchema.parse(input);
 
     const result = await llm.chat(
@@ -97,6 +98,7 @@ ${testResult.stderr}
         format: "json",
         temperature: 0.1,
         numPredict: 1024,
+        signal: options.signal,
       }
     );
 

@@ -3,6 +3,7 @@ import { readWorkspaceFile } from "../security/workspace";
 import { OllamaProvider } from "../providers/ollama.provider";
 import { previewFileEditTool } from "./preview-file-edit.tool";
 import { createPendingProposal } from "./pending-proposal.store";
+import type { ToolExecutionOptions } from "./tool.types";
 
 const proposeFileEditSchema = z.object({
   path: z.string().min(1).max(500),
@@ -36,7 +37,7 @@ export const proposeFileEditTool = {
 
   schema: proposeFileEditSchema,
 
-  async execute(input: unknown) {
+  async execute(input: unknown, options: ToolExecutionOptions = {}) {
     const { path, instruction } =
       proposeFileEditSchema.parse(input);
 
@@ -100,6 +101,7 @@ ${originalContent}
         format: "json",
         temperature: 0.1,
         numPredict: 4096,
+        signal: options.signal,
       }
     );
 

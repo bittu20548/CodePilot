@@ -24,6 +24,9 @@ import {
   validateToolPath,
 } from "../agent/agent.utils";
 import {
+  chatWithTimeout,
+  DEFAULT_LLM_TIMEOUT_MS,
+  LLMTimeoutError,
   MAX_TOOL_CALLS,
   runAgentLoop,
 } from "../agent/agent.orchestrator";
@@ -577,7 +580,8 @@ Write the final answer using only this evidence.
 async function runTool(
   tool: string,
   input: Record<string, unknown>,
-  workspace: string
+  workspace: string,
+  signal?: AbortSignal
 ): Promise<ToolObservation> {
   if (!ALLOWED_TOOLS.has(tool)) {
     throw new Error(`Unavailable tool: ${tool}`);
@@ -586,7 +590,7 @@ async function runTool(
   validateToolPath(input, workspace);
 
   try {
-    const result = await executeTool(tool, input);
+    const result = await executeTool(tool, input, { signal });
 
     return {
       tool,
@@ -744,13 +748,15 @@ router.post("/", async (req, res) => {
             "Try a different search query or verify that the relevant files are included in this workspace.";
           model = "semantic-search";
         } else {
-          const synthesis = await llm.chat(
+          const synthesis = await chatWithTimeout(
+            llm,
             buildSynthesisMessages(
               message,
               workspace,
               observations,
               conversationHistory
             ),
+            DEFAULT_LLM_TIMEOUT_MS,
             { format: "text", numPredict: 700 }
           );
 
@@ -858,13 +864,15 @@ router.post("/", async (req, res) => {
         finalAnswer =
           "I could not read any of the explicitly requested files. No source-based explanation can be verified. Check the file paths and selected workspace.";
       } else {
-        const synthesis = await llm.chat(
+        const synthesis = await chatWithTimeout(
+          llm,
           buildSynthesisMessages(
             contextualMessage,
             workspace,
             observations,
             conversationHistory
           ),
+          DEFAULT_LLM_TIMEOUT_MS,
           {
             format: "text",
             numPredict: 700,
@@ -1067,6 +1075,18 @@ ${workspace}
       },
     });
   } catch (error) {
+    if (error instanceof LLMTimeoutError) {
+      logger.warn(
+        { event: "llm_request_timeout", err: error },
+        "LLM request timed out"
+      );
+
+      return res.status(504).json({
+        success: false,
+        error: "The AI model did not respond in time. Please try again.",
+      });
+    }
+
     if (error instanceof ConversationNotFoundError) {
       return res.status(404).json({
         success: false,

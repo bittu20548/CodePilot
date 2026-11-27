@@ -24,6 +24,7 @@ export class OllamaProvider implements LLMProvider {
       temperature = 0.1,
       numPredict = 256,
       numCtx,
+      signal,
     } = options;
 
     const response = await fetch(
@@ -44,7 +45,7 @@ export class OllamaProvider implements LLMProvider {
             ...(numCtx ? { num_ctx: numCtx } : {}),
           },
         }),
-        signal: AbortSignal.timeout(180000),
+        signal: signal ?? AbortSignal.timeout(180000),
       }
     );
 
