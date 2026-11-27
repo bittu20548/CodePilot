@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   isCodeChangeRequest,
   requiresSourceInspection,
+  requiresRepositoryAnalysis,
 } from "./request-intent.utils";
 
 test("classifies an explanation request as source inspection", () => {
@@ -66,5 +67,40 @@ test("keeps specific implementation explanations in source inspection", () => {
   assert.equal(
     requiresSourceInspection("Explain how this implementation works."),
     true
+  );
+});
+
+
+test("detects explicit repository architecture analysis", () => {
+  assert.equal(
+    requiresRepositoryAnalysis(
+      "Analyze the architecture of this repository. Explain its dependencies and entry points."
+    ),
+    true
+  );
+});
+
+test("detects general codebase structure analysis", () => {
+  assert.equal(
+    requiresRepositoryAnalysis(
+      "Review this codebase and explain its structure."
+    ),
+    true
+  );
+});
+
+test("does not classify a specific implementation explanation as repository analysis", () => {
+  assert.equal(
+    requiresRepositoryAnalysis("Explain how this implementation works."),
+    false
+  );
+});
+
+test("does not classify explicit code changes as repository analysis", () => {
+  assert.equal(
+    requiresRepositoryAnalysis(
+      "Modify the repository architecture and update its dependencies."
+    ),
+    false
   );
 });

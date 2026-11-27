@@ -6,6 +6,7 @@ import {
 import { Router } from "express";
 import { logger } from "../lib/logger";
 import { inspectSemanticSearchResult } from "../agent/semantic-search.utils";
+import { formatRepositoryAnalysisEvidence } from "../agent/repository-analysis.utils";
 import { resolveConversationContext } from "../agent/conversation-context.utils";
 import {
   allocateInspectionContent,
@@ -16,6 +17,7 @@ import {
 import {
   isCodeChangeRequest,
   requiresSourceInspection,
+  requiresRepositoryAnalysis,
 } from "../agent/request-intent.utils";
 import {
   ALLOWED_TOOLS,
@@ -255,6 +257,10 @@ function prepareToolResult(
   tool: string,
   result: unknown
 ): unknown {
+  if (tool === "analyze_repository") {
+    return formatRepositoryAnalysisEvidence(result);
+  }
+
   if (
     tool !== "read_file" ||
     typeof result !== "object" ||
@@ -485,6 +491,25 @@ function buildSynthesisMessages(
   const formattedInspectionEvidence =
     formatFileAnalysisEvidence(inspectionFiles);
 
+  const repositoryAnalysis = observations.some(
+    (item) => item.tool === "analyze_repository" && !item.error
+  );
+
+  const repositorySynthesisRules = repositoryAnalysis
+    ? `
+REPOSITORY ANALYSIS RULES:
+- Treat imports beginning with "node:" as Node.js built-in modules.
+- Node.js built-ins are not missing dependencies or third-party packages.
+- A null import target means no repository file was resolved; it does not mean the module is invalid.
+- Keep package dependencies, import relationships, file-level graph edges, and symbol-level relationships separate.
+- Never invent connections between files.
+- Describe entry points as candidates, not confirmed runtime entry points.
+- Explain the architecture using verified files, imports, exports, and package scripts.
+- Prefer concise sections: Project Overview, Main Components, Dependencies and Connections, Limitations.
+- Aim for approximately 300-450 words when sufficient evidence is available.
+`
+    : "";
+
   return [
     {
       role: "system",
@@ -508,6 +533,7 @@ Rules:
 - Do not focus on only the last inspected file.
 - If a file's content was truncated, clearly state that limitation.
 - Prefer concrete implementation details over generic descriptions.
+${repositorySynthesisRules}
 
 Return a structured plain-text answer with short headings.
 Do not return JSON or Markdown code fences.
@@ -631,6 +657,9 @@ router.post("/", async (req, res) => {
     const codeChangeRequested =
       !semanticSearchRequested && isCodeChangeRequest(contextualMessage);
 
+    const repositoryAnalysisRequired =
+      requiresRepositoryAnalysis(contextualMessage);
+
     const inspectionRequired = requiresSourceInspection(contextualMessage);
 
     const inspectionFilePaths = extractInspectionFilePaths(contextualMessage);
@@ -728,6 +757,29 @@ router.post("/", async (req, res) => {
           finalAnswer = synthesis.content;
           model = synthesis.model;
         }
+      }
+    } else if (repositoryAnalysisRequired) {
+      const analysisObservation = await runTool(
+        "analyze_repository",
+        {
+          path: workspace,
+        },
+        workspace
+      );
+
+      observations.push(analysisObservation);
+
+      if (analysisObservation.error) {
+        finalAnswer =
+          `Repository analysis failed: ${analysisObservation.error}`;
+      } else {
+        toolsUsed.push("analyze_repository");
+
+        finalAnswer = formatRepositoryAnalysisEvidence(
+          analysisObservation.result
+        );
+
+        model = "deterministic-repository-analyzer";
       }
     } else if (inspectionFilePaths.length > 0) {
       let successfullyReadFiles = 0;

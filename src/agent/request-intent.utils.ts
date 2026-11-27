@@ -54,3 +54,19 @@ export function requiresSourceInspection(message: string): boolean {
     message
   );
 }
+
+
+export function requiresRepositoryAnalysis(message: string): boolean {
+  if (isCodeChangeRequest(message)) {
+    return false;
+  }
+
+  return (
+    /\b(?:architecture|architectural overview|repository analysis|codebase analysis|project structure|dependency graph|entry points|import\/export relationships)\b/i.test(
+      message
+    ) ||
+    /\b(?:analy[sz]e|review|understand|explain|describe|map|summari[sz]e)\b.{0,60}\b(?:repository|repo|codebase|project)\b/i.test(
+      message
+    )
+  );
+}
