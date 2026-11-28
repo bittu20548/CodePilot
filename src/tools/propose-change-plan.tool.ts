@@ -63,9 +63,11 @@ Break the user's requested code change into a minimal, ordered list of existing 
 
 Rules:
 - Return between 1 and 10 files.
-- Every path must include the workspace prefix.
+- Every path must start with this exact workspace prefix: "${workspace}/".
 - Only select existing files. Never propose creating new files.
-- Use paths relative to the workspace root.
+- Paths must be relative to the selected workspace, with the workspace name included as the prefix.
+- For this request, the workspace prefix is "${workspace}/".
+- Never use the literal placeholder "workspace/" unless the actual workspace name is "workspace".
 - Do not use absolute paths, "..", or backslashes.
 - Do not duplicate paths.
 - Give each file a specific, actionable instruction.
@@ -78,7 +80,7 @@ Return exactly this JSON structure:
 {
   "files": [
     {
-      "path": "workspace/src/example.ts",
+      "path": "${workspace}/src/example.ts",
       "instruction": "Specific changes for this file."
     }
   ]
@@ -165,7 +167,7 @@ ${instruction}
 
       const generated = await generateFileEditContent(
         file.path,
-        `${instruction}\n\nFILE-SPECIFIC INSTRUCTIONS:\n${file.instruction}`,
+        file.instruction,
         options
       );
 

@@ -42,8 +42,6 @@ const importantFiles = new Set([
   "build.gradle",
   "Dockerfile",
   "docker-compose.yml",
-  "README.md",
-  ".gitignore",
 ]);
 
 const MAX_FILES = 1000;

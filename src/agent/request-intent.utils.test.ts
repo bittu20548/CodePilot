@@ -104,3 +104,11 @@ test("does not classify explicit code changes as repository analysis", () => {
     false
   );
 });
+
+test("recognizes a requested change with a restriction on other files", () => {
+  const message =
+    "Add an exported subtract function to src/math.ts. Do not modify any other file.";
+
+  assert.equal(isCodeChangeRequest(message), true);
+  assert.equal(requiresSourceInspection(message), false);
+});

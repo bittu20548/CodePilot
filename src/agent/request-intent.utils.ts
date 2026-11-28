@@ -1,30 +1,31 @@
 export function isCodeChangeRequest(message: string): boolean {
-  const explicitlyDeclinesChanges =
-    /\b(?:do not|don't|dont|never)\s+(?:modify|change|edit|update|refactor|delete|remove)\b/i.test(
-      message
-    ) ||
-    /\bwithout\s+(?:making\s+)?(?:any\s+)?(?:code\s+)?(?:changes?|modifications?|edits?)\b/i.test(
-      message
+  // Remove explicit negative clauses before checking for affirmative
+  // change instructions. This allows scope constraints such as
+  // "Add a function, but do not modify any other file."
+  const affirmativeMessage = message
+    .replace(
+      /\b(?:do not|don't|dont|never)\b[^.!?]*(?:[.!?]|$)/gi,
+      " "
+    )
+    .replace(
+      /\bwithout\s+(?:making\s+)?(?:any\s+)?(?:code\s+)?(?:changes?|modifications?|edits?)\b/gi,
+      " "
     );
-
-  if (explicitlyDeclinesChanges) {
-    return false;
-  }
 
   // Questions about how to fix something are requests for guidance,
   // not instructions to modify files.
-  if (/\bhow\b.{0,30}\bfix\b/i.test(message)) {
+  if (/\bhow\b.{0,30}\bfix\b/i.test(affirmativeMessage)) {
     return false;
   }
 
   const explicitChangeInstruction =
     /\b(?:add|create|implement|modify|change|update|edit|refactor|remove|delete|rename|replace)\b/i.test(
-      message
+      affirmativeMessage
     );
 
   const explicitFixInstruction =
     /\bfix\s+(?:the|this|that|my|our)?\s*(?:bug|issue|error|problem|function|method|class)\b/i.test(
-      message
+      affirmativeMessage
     );
 
   return explicitChangeInstruction || explicitFixInstruction;
