@@ -3,6 +3,7 @@ import { logger } from "./lib/logger";
 import { env } from "./config/env";
 import { prisma } from "./lib/prisma";
 import { cleanupDockerTestContainers } from "./services/docker-execution.service";
+import { closeHttpServer } from "./services/http-shutdown.service";
 
 const HOST = env.HOST;
 
@@ -34,36 +35,57 @@ async function startServer() {
 
     logger.info({ event: "shutdown_started", signal }, "CodePilot shutdown started");
 
+    const shutdownDeadline = setTimeout(() => {
+      logger.fatal(
+        { event: "shutdown_deadline_exceeded", timeoutMs: 60_000 },
+        "CodePilot shutdown exceeded its overall deadline"
+      );
+      process.exit(1);
+    }, 60_000);
+
+    let shutdownFailed = false;
+
     try {
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error) reject(error);
-          else resolve();
-        });
-
-        server.closeIdleConnections();
-      });
-
+      await closeHttpServer(server, 30_000);
       logger.info({ event: "http_server_closed" }, "HTTP server closed");
+    } catch (error) {
+      shutdownFailed = true;
+      logger.error({ event: "http_shutdown_failed", err: error }, "HTTP server shutdown failed");
+    }
 
+    try {
       await cleanupDockerTestContainers();
       logger.info({ event: "docker_cleanup_completed" }, "Docker test containers cleaned up");
+    } catch (error) {
+      shutdownFailed = true;
+      logger.error({ event: "docker_cleanup_failed", err: error }, "Docker cleanup failed");
+    }
 
+    try {
       await prisma.$disconnect();
       logger.info({ event: "prisma_disconnected" }, "Prisma disconnected");
     } catch (error) {
-      logger.error({ event: "shutdown_cleanup_failed", err: error }, "Shutdown cleanup failed");
+      shutdownFailed = true;
+      logger.error({ event: "prisma_disconnect_failed", err: error }, "Prisma disconnect failed");
+    }
+
+    if (shutdownFailed) {
       process.exitCode = 1;
     }
 
-    logger.info({ event: "shutdown_completed" }, "CodePilot shutdown finished");
+    clearTimeout(shutdownDeadline);
+
+    logger.info(
+      { event: "shutdown_completed", success: !shutdownFailed },
+      "CodePilot shutdown finished"
+    );
   }
 
-  process.once("SIGINT", () => {
+  process.on("SIGINT", () => {
     void shutdown("SIGINT");
   });
 
-  process.once("SIGTERM", () => {
+  process.on("SIGTERM", () => {
     void shutdown("SIGTERM");
   });
 }
