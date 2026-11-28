@@ -78,7 +78,7 @@ export const runTestsTool = {
       };
     }
 
-    const snapshot = await createSandboxWorkspace(projectPath);
+    const snapshot = await createSandboxWorkspace(projectPath, options.signal);
 
     try {
       const result = await executeInDockerSandbox(snapshot.path, {

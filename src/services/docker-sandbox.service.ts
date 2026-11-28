@@ -33,6 +33,12 @@ interface CopyStats {
   totalSize: number;
 }
 
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error("Sandbox creation aborted");
+  }
+}
+
 function shouldExcludeEntry(name: string): boolean {
   if (EXCLUDED_NAMES.has(name)) {
     return true;
@@ -50,13 +56,20 @@ function shouldExcludeEntry(name: string): boolean {
 async function copyDirectory(
   source: string,
   destination: string,
-  stats: CopyStats
+  stats: CopyStats,
+  signal?: AbortSignal
 ): Promise<void> {
+  throwIfAborted(signal);
+
   const entries = await fs.readdir(source, {
     withFileTypes: true,
   });
 
+  throwIfAborted(signal);
+
   for (const entry of entries) {
+    throwIfAborted(signal);
+
     if (shouldExcludeEntry(entry.name)) {
       continue;
     }
@@ -64,6 +77,7 @@ async function copyDirectory(
     const sourcePath = path.join(source, entry.name);
     const destinationPath = path.join(destination, entry.name);
     const metadata = await fs.lstat(sourcePath);
+    throwIfAborted(signal);
 
     if (metadata.isSymbolicLink()) {
       throw new Error(
@@ -79,7 +93,8 @@ async function copyDirectory(
       await copyDirectory(
         sourcePath,
         destinationPath,
-        stats
+        stats,
+        signal
       );
 
       continue;
@@ -107,17 +122,24 @@ async function copyDirectory(
     }
 
     await fs.copyFile(sourcePath, destinationPath);
+    throwIfAborted(signal);
   }
 }
 
 export async function createSandboxWorkspace(
-  projectPath: string
+  projectPath: string,
+  signal?: AbortSignal
 ): Promise<{
   path: string;
   cleanup: () => Promise<void>;
 }> {
+  throwIfAborted(signal);
+
   const projectRoot = await resolveWorkspacePath(projectPath);
+  throwIfAborted(signal);
+
   const projectStats = await fs.stat(projectRoot);
+  throwIfAborted(signal);
 
   if (!projectStats.isDirectory()) {
     throw new Error("Project path must be a directory");
@@ -126,6 +148,7 @@ export async function createSandboxWorkspace(
   const workspaceRoot = await fs.realpath(
     path.resolve(process.cwd(), env.WORKSPACE_ROOT)
   );
+  throwIfAborted(signal);
 
   const relativePath = path.relative(
     workspaceRoot,
@@ -146,33 +169,44 @@ export async function createSandboxWorkspace(
   );
 
   try {
+    throwIfAborted(signal);
+
     await copyDirectory(projectRoot, sandboxPath, {
       files: 0,
       totalSize: 0,
-    });
+    }, signal);
+
+    throwIfAborted(signal);
 
     // Allow the non-root Docker user to read the snapshot.
     async function makeReadable(
       directory: string
     ): Promise<void> {
+      throwIfAborted(signal);
       await fs.chmod(directory, 0o755);
+      throwIfAborted(signal);
 
       const entries = await fs.readdir(directory, {
         withFileTypes: true,
       });
 
+      throwIfAborted(signal);
+
       for (const entry of entries) {
+        throwIfAborted(signal);
         const entryPath = path.join(directory, entry.name);
 
         if (entry.isDirectory()) {
           await makeReadable(entryPath);
         } else {
           await fs.chmod(entryPath, 0o444);
+          throwIfAborted(signal);
         }
       }
     }
 
     await makeReadable(sandboxPath);
+    throwIfAborted(signal);
 
     return {
       path: sandboxPath,

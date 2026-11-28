@@ -158,6 +158,86 @@ test("copies project files and excludes sensitive files and directories", async 
   }
 });
 
+
+test("does not create a snapshot when already aborted", async () => {
+  const fixture = await createFixture();
+  const controller = new AbortController();
+  const abortReason = new Error("Client disconnected");
+
+  try {
+    await fs.writeFile(
+      path.join(fixture, "index.js"),
+      "console.log('hello')"
+    );
+
+    const projectPath = path.relative(workspaceRoot, fixture);
+
+    const before = (await fs.readdir(workspaceRoot))
+      .filter((name) => name.startsWith(".codepilot-sandbox-"))
+      .sort();
+
+    controller.abort(abortReason);
+
+    await assert.rejects(
+      createSandboxWorkspace(projectPath, controller.signal),
+      (error) => error === abortReason
+    );
+
+    const after = (await fs.readdir(workspaceRoot))
+      .filter((name) => name.startsWith(".codepilot-sandbox-"))
+      .sort();
+
+    assert.deepEqual(after, before);
+  } finally {
+    await fs.rm(fixture, {
+      recursive: true,
+      force: true,
+    });
+  }
+});
+
+
+test("removes partial snapshot when cancelled during file copying", async () => {
+  const fixture = await createFixture();
+  const controller = new AbortController();
+  const abortReason = new Error("Client disconnected");
+  const originalCopyFile = fs.copyFile;
+
+  try {
+    await fs.writeFile(
+      path.join(fixture, "index.js"),
+      "console.log('hello')"
+    );
+
+    const projectPath = path.relative(workspaceRoot, fixture);
+
+    const before = (await fs.readdir(workspaceRoot))
+      .filter((name) => name.startsWith(".codepilot-sandbox-"));
+
+    fs.copyFile = async (...args: Parameters<typeof fs.copyFile>) => {
+      await originalCopyFile(...args);
+      controller.abort(abortReason);
+    };
+
+    await assert.rejects(
+      createSandboxWorkspace(projectPath, controller.signal),
+      (error) => error === abortReason
+    );
+
+    const after = (await fs.readdir(workspaceRoot))
+      .filter((name) => name.startsWith(".codepilot-sandbox-"));
+
+    assert.deepEqual(after, before);
+  } finally {
+    fs.copyFile = originalCopyFile;
+
+    await fs.rm(fixture, {
+      recursive: true,
+      force: true,
+    });
+  }
+});
+
 test("rejects symbolic links in project files", async () => {
   const fixture = await createFixture();
 
