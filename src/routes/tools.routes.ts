@@ -11,6 +11,7 @@ import {
   deletePendingProposal,
 } from "../tools/pending-proposal.store";
 
+import { withRepairAttemptsLock } from "../tools/repair-attempts.lock";
 import {
   getRepairAttempts,
   setRepairAttempts,
@@ -142,108 +143,110 @@ router.post("/approve-file-edit", async (req, res) => {
     // 6. Diagnose failures and generate a repair proposal.
     let repair: unknown = null;
 
-    if (testData.passed === true) {
-      // Successful tests reset the repair counter.
-      resetRepairAttempts(projectPath);
-    } else if (
-      testData.status === "failed" ||
-      testData.status === "timeout"
-    ) {
-      const currentAttempts = getRepairAttempts(projectPath);
+    await withRepairAttemptsLock(projectPath, async () => {
+      if (testData.passed === true) {
+        // Successful tests reset the repair counter.
+        resetRepairAttempts(projectPath);
+      } else if (
+        testData.status === "failed" ||
+        testData.status === "timeout"
+      ) {
+        const currentAttempts = getRepairAttempts(projectPath);
 
-      if (currentAttempts >= MAX_REPAIR_ATTEMPTS) {
-        repair = {
-          status: "attempt_limit_reached",
-          attempts: currentAttempts,
-          maxAttempts: MAX_REPAIR_ATTEMPTS,
-          message:
-            "Maximum repair attempts reached. Manual intervention is required.",
-        };
-      } else {
-        const attempt = currentAttempts + 1;
-
-        try {
-          // Ask AI to analyze actual test output.
-          const diagnosis = await executeTool(
-            "analyze_test_failure",
-            {
-              project: projectPath,
-              command: "npm test",
-              status: testData.status,
-              exitCode: testData.exitCode ?? null,
-              timedOut: testData.timedOut ?? false,
-              stdout: testData.stdout ?? "",
-              stderr: testData.stderr ?? "",
-            }
-          );
-
-          const diagnosisData = diagnosis as {
-            diagnosis?: {
-              summary?: string;
-              likelyCause?: string;
-              evidence?: string[];
-              suggestedFix?: string;
-            };
-          };
-
-          const details = diagnosisData.diagnosis;
-
-          if (!details?.suggestedFix) {
-            throw new Error(
-              "AI diagnosis did not provide a suggested fix."
-            );
-          }
-
-          // Generate a proposal only. Never apply it automatically.
-          const repairProposal = await executeTool(
-            "propose_file_edit",
-            {
-              path: proposal.path,
-              instruction: `
-Repair the following test failure.
-
-Summary:
-${details.summary ?? "Tests failed."}
-
-Likely cause:
-${details.likelyCause ?? "Unknown"}
-
-Evidence:
-${(details.evidence ?? []).join("\n")}
-
-Suggested fix:
-${details.suggestedFix}
-
-Fix the underlying problem while preserving existing functionality.
-Do not modify unrelated code.
-`,
-            }
-          );
-
-          // Count the attempt only after successful proposal generation.
-          setRepairAttempts(projectPath, attempt);
-
+        if (currentAttempts >= MAX_REPAIR_ATTEMPTS) {
           repair = {
-            status: "proposal_created",
-            attempt,
-            maxAttempts: MAX_REPAIR_ATTEMPTS,
-            diagnosis,
-            proposal: repairProposal,
-            requiresUserApproval: true,
-          };
-        } catch (repairError) {
-          repair = {
-            status: "generation_failed",
-            attempt,
+            status: "attempt_limit_reached",
+            attempts: currentAttempts,
             maxAttempts: MAX_REPAIR_ATTEMPTS,
             message:
-              repairError instanceof Error
-                ? repairError.message
-                : "Automatic repair proposal generation failed.",
+              "Maximum repair attempts reached. Manual intervention is required.",
           };
+        } else {
+          const attempt = currentAttempts + 1;
+
+          try {
+            // Ask AI to analyze actual test output.
+            const diagnosis = await executeTool(
+              "analyze_test_failure",
+              {
+                project: projectPath,
+                command: "npm test",
+                status: testData.status,
+                exitCode: testData.exitCode ?? null,
+                timedOut: testData.timedOut ?? false,
+                stdout: testData.stdout ?? "",
+                stderr: testData.stderr ?? "",
+              }
+            );
+
+            const diagnosisData = diagnosis as {
+              diagnosis?: {
+                summary?: string;
+                likelyCause?: string;
+                evidence?: string[];
+                suggestedFix?: string;
+              };
+            };
+
+            const details = diagnosisData.diagnosis;
+
+            if (!details?.suggestedFix) {
+              throw new Error(
+                "AI diagnosis did not provide a suggested fix."
+              );
+            }
+
+            // Generate a proposal only. Never apply it automatically.
+            const repairProposal = await executeTool(
+              "propose_file_edit",
+              {
+                path: proposal.path,
+                instruction: `
+  Repair the following test failure.
+
+  Summary:
+  ${details.summary ?? "Tests failed."}
+
+  Likely cause:
+  ${details.likelyCause ?? "Unknown"}
+
+  Evidence:
+  ${(details.evidence ?? []).join("\n")}
+
+  Suggested fix:
+  ${details.suggestedFix}
+
+  Fix the underlying problem while preserving existing functionality.
+  Do not modify unrelated code.
+  `,
+              }
+            );
+
+            // Count the attempt only after successful proposal generation.
+            setRepairAttempts(projectPath, attempt);
+
+            repair = {
+              status: "proposal_created",
+              attempt,
+              maxAttempts: MAX_REPAIR_ATTEMPTS,
+              diagnosis,
+              proposal: repairProposal,
+              requiresUserApproval: true,
+            };
+          } catch (repairError) {
+            repair = {
+              status: "generation_failed",
+              attempt,
+              maxAttempts: MAX_REPAIR_ATTEMPTS,
+              message:
+                repairError instanceof Error
+                  ? repairError.message
+                  : "Automatic repair proposal generation failed.",
+            };
+          }
         }
       }
-    }
+    });
 
     // 7. Return complete workflow result.
     return res.status(200).json({
