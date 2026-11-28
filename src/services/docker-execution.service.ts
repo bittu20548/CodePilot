@@ -67,15 +67,15 @@ function validateOptions(options: DockerExecutionOptions): {
   };
 }
 
-export function runDockerCommand(
+async function runDockerCommandWithOutput(
   args: string[],
   timeoutMs = 10_000
-): Promise<{ exitCode: number | null }> {
+): Promise<{ exitCode: number | null; stdout: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn("docker", args, {
       shell: false,
       windowsHide: true,
-      stdio: "ignore",
+      stdio: ["ignore", "pipe", "ignore"],
       env: {
         PATH: process.env.PATH ?? "",
         HOME: process.env.HOME ?? "",
@@ -84,12 +84,24 @@ export function runDockerCommand(
     });
 
     let settled = false;
-    let timedOut = false;
+    let failure: Error | undefined;
+    let stdout = "";
 
     const timer = setTimeout(() => {
-      timedOut = true;
+      failure = new Error(`Docker command timed out after ${timeoutMs}ms`);
       child.kill("SIGKILL");
     }, timeoutMs);
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (failure) return;
+
+      stdout += chunk.toString("utf8");
+
+      if (Buffer.byteLength(stdout, "utf8") > MAX_OUTPUT_SIZE) {
+        failure = new Error("Docker command output exceeded the allowed limit");
+        child.kill("SIGKILL");
+      }
+    });
 
     child.once("error", (error) => {
       if (settled) return;
@@ -103,16 +115,23 @@ export function runDockerCommand(
       settled = true;
       clearTimeout(timer);
 
-      if (timedOut) {
-        reject(new Error(`Docker command timed out after ${timeoutMs}ms`));
+      if (failure) {
+        reject(failure);
         return;
       }
 
-      resolve({ exitCode });
+      resolve({ exitCode, stdout });
     });
   });
 }
 
+export async function runDockerCommand(
+  args: string[],
+  timeoutMs = 10_000
+): Promise<{ exitCode: number | null }> {
+  const result = await runDockerCommandWithOutput(args, timeoutMs);
+  return { exitCode: result.exitCode };
+}
 async function removeContainer(name: string): Promise<void> {
   try {
     await runDockerCommand(["rm", "-f", name]);
@@ -121,49 +140,29 @@ async function removeContainer(name: string): Promise<void> {
   }
 }
 
-export async function cleanupDockerTestContainers(): Promise<void> {
-  const child = spawn(
-    "docker",
+export async function cleanupDockerTestContainers(
+  timeoutMs = 10_000
+): Promise<void> {
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
+    throw new Error("Docker cleanup timeout must be a positive integer");
+  }
+
+  const result = await runDockerCommandWithOutput(
     ["ps", "-aq", "--filter", "name=^/codepilot-test-"],
-    {
-      shell: false,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "ignore"],
-      env: {
-        PATH: process.env.PATH ?? "",
-        HOME: process.env.HOME ?? "",
-        TMPDIR: process.env.TMPDIR ?? "/tmp",
-      },
-    }
+    timeoutMs
   );
 
-  const containerIds: string[] = [];
+  if (result.exitCode !== 0) {
+    throw new Error("Could not list CodePilot Docker containers");
+  }
 
-  await new Promise<void>((resolve, reject) => {
-    let output = "";
-
-    child.stdout.on("data", (chunk: Buffer) => {
-      output += chunk.toString("utf8");
-    });
-
-    child.once("error", reject);
-
-    child.once("close", (exitCode) => {
-      if (exitCode !== 0) {
-        reject(new Error("Could not list CodePilot Docker containers"));
-        return;
-      }
-
-      containerIds.push(
-        ...output.split("\n").map((id) => id.trim()).filter(Boolean)
-      );
-
-      resolve();
-    });
-  });
+  const containerIds = result.stdout
+    .split("\n")
+    .map((id) => id.trim())
+    .filter(Boolean);
 
   await Promise.all(
-    containerIds.map((id) => runDockerCommand(["rm", "-f", id]))
+    containerIds.map((id) => runDockerCommand(["rm", "-f", id], timeoutMs))
   );
 
   if (containerIds.length > 0) {
@@ -176,7 +175,6 @@ export async function cleanupDockerTestContainers(): Promise<void> {
     );
   }
 }
-
 async function stopContainer(
   name: string,
   timeoutSeconds: number

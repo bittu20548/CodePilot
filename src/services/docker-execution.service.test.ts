@@ -5,7 +5,11 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createSandboxWorkspace } from "./docker-sandbox.service";
-import { executeInDockerSandbox, runDockerCommand } from "./docker-execution.service";
+import {
+  cleanupDockerTestContainers,
+  executeInDockerSandbox,
+  runDockerCommand,
+} from "./docker-execution.service";
 import { env } from "../config/env";
 
 const workspaceRoot = path.resolve(process.cwd(), env.WORKSPACE_ROOT);
@@ -436,6 +440,90 @@ if (command === "run") {
     process.env.PATH = originalPath;
 
     if (snapshot) await snapshot.cleanup();
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
+
+
+test("times out when listing orphaned Docker containers", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-cleanup-timeout-")
+  );
+
+  const originalPath = process.env.PATH ?? "";
+  const dockerPath = path.join(fixture, "docker");
+
+  try {
+    await fs.writeFile(
+      dockerPath,
+      `#!/usr/bin/env node
+if (process.argv[2] === "ps") {
+  setInterval(() => {}, 1000);
+}
+`,
+      { mode: 0o755 }
+    );
+
+    await fs.chmod(dockerPath, 0o755);
+    process.env.PATH = `${fixture}:${originalPath}`;
+
+    await assert.rejects(
+      cleanupDockerTestContainers(100),
+      /Docker command timed out after 100ms/
+    );
+  } finally {
+    process.env.PATH = originalPath;
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("removes every orphaned CodePilot Docker test container", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-cleanup-success-")
+  );
+
+  const originalPath = process.env.PATH ?? "";
+  const dockerPath = path.join(fixture, "docker");
+  const cleanupLog = path.join(fixture, "cleanup.log");
+
+  try {
+    await fs.writeFile(
+      dockerPath,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const command = process.argv[2];
+
+if (command === "ps") {
+  process.stdout.write(
+    ["container-one", "container-two"].join(String.fromCharCode(10)) +
+    String.fromCharCode(10)
+  );
+} else if (command === "rm") {
+  fs.appendFileSync(
+    ${JSON.stringify(cleanupLog)},
+    process.argv.slice(3).join(" ") + String.fromCharCode(10)
+  );
+}
+`,
+      { mode: 0o755 }
+    );
+
+    await fs.chmod(dockerPath, 0o755);
+    process.env.PATH = `${fixture}:${originalPath}`;
+
+    await cleanupDockerTestContainers(1_000);
+
+    const cleanupCalls = (await fs.readFile(cleanupLog, "utf8"))
+      .trim()
+      .split(String.fromCharCode(10))
+      .sort();
+
+    assert.deepEqual(cleanupCalls, [
+      "-f container-one",
+      "-f container-two",
+    ]);
+  } finally {
+    process.env.PATH = originalPath;
     await fs.rm(fixture, { recursive: true, force: true });
   }
 });
