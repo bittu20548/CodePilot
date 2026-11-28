@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createSandboxWorkspace } from "./docker-sandbox.service";
-import { executeInDockerSandbox } from "./docker-execution.service";
+import { executeInDockerSandbox, runDockerCommand } from "./docker-execution.service";
 import { env } from "../config/env";
 
 const workspaceRoot = path.resolve(process.cwd(), env.WORKSPACE_ROOT);
@@ -245,6 +245,196 @@ test("accepts valid Docker execution option boundaries", async () => {
     assert.equal(result.status, "passed");
     assert.equal(result.passed, true);
   } finally {
+    if (snapshot) await snapshot.cleanup();
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
+
+
+test("rejects when a Docker command exceeds its timeout", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-command-timeout-")
+  );
+
+  const dockerPath = path.join(fixture, "docker");
+  const originalPath = process.env.PATH ?? "";
+
+  try {
+    await fs.writeFile(
+      dockerPath,
+      "#!/bin/sh\nexec /bin/sleep 5\n",
+      { mode: 0o755 }
+    );
+
+    await fs.chmod(dockerPath, 0o755);
+    process.env.PATH = `${fixture}:${originalPath}`;
+
+    await assert.rejects(
+      runDockerCommand(["version"], 100),
+      /Docker command timed out after 100ms/
+    );
+  } finally {
+    process.env.PATH = originalPath;
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
+
+
+test("aborts immediately during Docker startup and cleans up the container", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-startup-abort-")
+  );
+
+  let snapshot: Awaited<ReturnType<typeof createSandboxWorkspace>> | undefined;
+  const controller = new AbortController();
+  const abortReason = new Error("Cancelled during Docker startup");
+  let containerName: string | undefined;
+
+  try {
+    await fs.writeFile(
+      path.join(fixture, "package.json"),
+      JSON.stringify({
+        name: "docker-startup-abort-test",
+        version: "1.0.0",
+        scripts: {
+          test: "node -e 'setInterval(() => {}, 1000)'",
+        },
+      })
+    );
+
+    snapshot = await createSandboxWorkspace(
+      path.relative(workspaceRoot, fixture)
+    );
+
+    const execution = executeInDockerSandbox(snapshot.path, {
+      timeoutMs: 30_000,
+      stopTimeoutSeconds: 1,
+      signal: controller.signal,
+      onContainerName: (name) => {
+        containerName = name;
+        controller.abort(abortReason);
+      },
+    });
+
+    await assert.rejects(execution, (error) => {
+      assert.equal(error, abortReason);
+      return true;
+    });
+
+    assert.ok(containerName);
+
+    const remainingContainers = execFileSync(
+      "docker",
+      ["ps", "-aq", "--filter", `name=^/${containerName}$`],
+      { encoding: "utf8" }
+    ).trim();
+
+    assert.equal(remainingContainers, "");
+  } finally {
+    if (snapshot) await snapshot.cleanup();
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("cancels Docker CLI during startup and removes the container", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-cli-startup-")
+  );
+
+  const originalPath = process.env.PATH ?? "";
+  const dockerPath = path.join(fixture, "docker");
+  const startupMarker = path.join(fixture, "run-started");
+  const cleanupLog = path.join(fixture, "cleanup.log");
+
+  let snapshot: Awaited<ReturnType<typeof createSandboxWorkspace>> | undefined;
+  const controller = new AbortController();
+  const abortReason = new Error("Cancelled while Docker CLI was starting");
+  let containerName: string | undefined;
+
+  try {
+    await fs.writeFile(
+      path.join(fixture, "package.json"),
+      JSON.stringify({
+        name: "docker-cli-startup-test",
+        version: "1.0.0",
+        scripts: { test: "node -e 'process.exit(0)'" },
+      })
+    );
+
+    await fs.writeFile(
+      dockerPath,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const command = process.argv[2];
+
+if (command === "run") {
+  process.on("SIGTERM", () => process.exit(0));
+  fs.closeSync(fs.openSync(${JSON.stringify(startupMarker)}, "w"));
+  setInterval(() => {}, 1000);
+} else if (command === "stop" || command === "kill") {
+  process.exit(1);
+} else if (command === "rm") {
+  fs.appendFileSync(
+    ${JSON.stringify(cleanupLog)},
+    process.argv.slice(2).join(" ") + "\\n"
+  );
+  process.exit(0);
+} else {
+  process.exit(0);
+}
+`,
+      { mode: 0o755 }
+    );
+
+    await fs.chmod(dockerPath, 0o755);
+    process.env.PATH = `${fixture}:${originalPath}`;
+
+    snapshot = await createSandboxWorkspace(
+      path.relative(workspaceRoot, fixture)
+    );
+
+    const execution = executeInDockerSandbox(snapshot.path, {
+      timeoutMs: 30_000,
+      stopTimeoutSeconds: 1,
+      signal: controller.signal,
+      onContainerName: (name) => {
+        containerName = name;
+      },
+    });
+
+    const startupDeadline = Date.now() + 5_000;
+    let started = false;
+
+    while (Date.now() < startupDeadline) {
+      try {
+        await fs.access(startupMarker);
+        started = true;
+        break;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+
+    assert.equal(started, true, "Fake Docker CLI should start");
+
+    controller.abort(abortReason);
+
+    await assert.rejects(execution, (error) => {
+      assert.equal(error, abortReason);
+      return true;
+    });
+
+    assert.ok(containerName);
+
+    const cleanupCalls = await fs.readFile(cleanupLog, "utf8");
+
+    assert.match(
+      cleanupCalls,
+      new RegExp(`rm -f ${containerName}`)
+    );
+  } finally {
+    process.env.PATH = originalPath;
+
     if (snapshot) await snapshot.cleanup();
     await fs.rm(fixture, { recursive: true, force: true });
   }

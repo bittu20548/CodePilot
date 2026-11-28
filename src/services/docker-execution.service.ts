@@ -67,7 +67,7 @@ function validateOptions(options: DockerExecutionOptions): {
   };
 }
 
-function runDockerCommand(
+export function runDockerCommand(
   args: string[],
   timeoutMs = 10_000
 ): Promise<{ exitCode: number | null }> {
@@ -84,8 +84,10 @@ function runDockerCommand(
     });
 
     let settled = false;
+    let timedOut = false;
 
     const timer = setTimeout(() => {
+      timedOut = true;
       child.kill("SIGKILL");
     }, timeoutMs);
 
@@ -100,6 +102,12 @@ function runDockerCommand(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+
+      if (timedOut) {
+        reject(new Error(`Docker command timed out after ${timeoutMs}ms`));
+        return;
+      }
+
       resolve({ exitCode });
     });
   });
@@ -236,6 +244,12 @@ export async function executeInDockerSandbox(
   const containerName = `codepilot-test-${randomUUID()}`;
   options.onContainerName?.(containerName);
 
+  // Cancellation may happen during snapshot validation or the callback.
+  // Check again before starting Docker so no container can be created.
+  if (options.signal?.aborted) {
+    throw options.signal.reason ?? new Error("Docker test execution aborted");
+  }
+
   const args = [
     "run",
     "--rm",
@@ -281,17 +295,33 @@ export async function executeInDockerSandbox(
     let timedOut = false;
     let settled = false;
     let stopPromise: Promise<void> | undefined;
+    let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
 
-    const cleanup = () => {
-      clearTimeout(timeout);
-      options.signal?.removeEventListener("abort", abortHandler);
-    };
-
-    const abortHandler = () => {
+    const requestStop = () => {
       stopPromise ??= stopContainer(
         containerName,
         stopTimeoutSeconds
       );
+
+      // Stop the Docker CLI as well as the daemon-managed container.
+      // The close handler performs a final forced container removal.
+      child.kill("SIGTERM");
+
+      forceKillTimer ??= setTimeout(() => {
+        if (!settled) {
+          child.kill("SIGKILL");
+        }
+      }, 2_000);
+    };
+
+    const cleanup = () => {
+      clearTimeout(timeout);
+      if (forceKillTimer) clearTimeout(forceKillTimer);
+      options.signal?.removeEventListener("abort", abortHandler);
+    };
+
+    const abortHandler = () => {
+      requestStop();
     };
 
     const appendOutput = (
@@ -327,11 +357,7 @@ export async function executeInDockerSandbox(
 
     const timeout = setTimeout(() => {
       timedOut = true;
-
-      stopPromise ??= stopContainer(
-        containerName,
-        stopTimeoutSeconds
-      );
+      requestStop();
     }, timeoutMs);
 
     options.signal?.addEventListener("abort", abortHandler, { once: true });
