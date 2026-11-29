@@ -560,6 +560,144 @@ if (command === "run") {
 });
 
 
+test("does not start orphaned-container cleanup when already aborted", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-cleanup-pre-abort-")
+  );
+  const originalPath = process.env.PATH ?? "";
+  const controller = new AbortController();
+  const abortReason = new Error("Cleanup cancelled before starting");
+
+  try {
+    controller.abort(abortReason);
+    process.env.PATH = fixture;
+
+    await assert.rejects(
+      cleanupDockerTestContainers(1_000, controller.signal),
+      (error) => {
+        assert.equal(error, abortReason);
+        return true;
+      }
+    );
+  } finally {
+    process.env.PATH = originalPath;
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("cancels orphaned-container listing and preserves the abort reason", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-cleanup-list-abort-")
+  );
+  const originalPath = process.env.PATH ?? "";
+  const dockerPath = path.join(fixture, "docker");
+  const controller = new AbortController();
+  const abortReason = new Error("Cleanup listing cancelled");
+
+  try {
+    await fs.writeFile(
+      dockerPath,
+      `#!/usr/bin/env node
+if (process.argv[2] === "ps") {
+  setInterval(() => {}, 1000);
+}
+`,
+      { mode: 0o755 }
+    );
+
+    await fs.chmod(dockerPath, 0o755);
+    process.env.PATH = `${fixture}:${originalPath}`;
+
+    const cleanup = cleanupDockerTestContainers(10_000, controller.signal);
+    setTimeout(() => controller.abort(abortReason), 100);
+
+    await assert.rejects(cleanup, (error) => {
+      assert.equal(error, abortReason);
+      return true;
+    });
+  } finally {
+    process.env.PATH = originalPath;
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("stops scheduling orphaned-container removals after cancellation", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-cleanup-remove-abort-")
+  );
+  const originalPath = process.env.PATH ?? "";
+  const dockerPath = path.join(fixture, "docker");
+  const cleanupLog = path.join(fixture, "cleanup.log");
+  const controller = new AbortController();
+  const abortReason = new Error("Container removal cancelled");
+
+  try {
+    await fs.writeFile(
+      dockerPath,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const command = process.argv[2];
+
+if (command === "ps") {
+  process.stdout.write(
+    ["container-one", "container-two"].join(String.fromCharCode(10)) +
+    String.fromCharCode(10)
+  );
+} else if (command === "rm") {
+  fs.appendFileSync(
+    ${JSON.stringify(cleanupLog)},
+    process.argv.slice(3).join(" ") + String.fromCharCode(10)
+  );
+  setInterval(() => {}, 1000);
+}
+`,
+      { mode: 0o755 }
+    );
+
+    await fs.chmod(dockerPath, 0o755);
+    process.env.PATH = `${fixture}:${originalPath}`;
+
+    const cleanup = cleanupDockerTestContainers(10_000, controller.signal);
+
+    try {
+      let cleanupStarted = false;
+
+      for (let attempt = 0; attempt < 500; attempt += 1) {
+        try {
+          await fs.access(cleanupLog);
+          cleanupStarted = true;
+          break;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      }
+
+      assert.equal(cleanupStarted, true, "First container removal did not start");
+
+      controller.abort(abortReason);
+
+      await assert.rejects(cleanup, (error) => {
+        assert.equal(error, abortReason);
+        return true;
+      });
+
+      const cleanupCalls = (await fs.readFile(cleanupLog, "utf8"))
+        .trim()
+        .split(String.fromCharCode(10));
+
+      assert.deepEqual(cleanupCalls, ["-f container-one"]);
+    } finally {
+      if (!controller.signal.aborted) {
+        controller.abort(abortReason);
+      }
+      await cleanup.catch(() => {});
+    }
+  } finally {
+    process.env.PATH = originalPath;
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
+
 test("times out when listing orphaned Docker containers", async () => {
   const fixture = await fs.mkdtemp(
     path.join(workspaceRoot, "sandbox-docker-cleanup-timeout-")

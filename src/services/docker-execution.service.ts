@@ -190,16 +190,26 @@ async function removeContainer(name: string): Promise<void> {
 }
 
 export async function cleanupDockerTestContainers(
-  timeoutMs = 10_000
+  timeoutMs = 10_000,
+  signal?: AbortSignal
 ): Promise<void> {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
     throw new Error("Docker cleanup timeout must be a positive integer");
   }
 
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error("Docker cleanup aborted");
+  }
+
   const result = await runDockerCommandWithOutput(
     ["ps", "-aq", "--filter", "name=^/codepilot-test-"],
-    timeoutMs
+    timeoutMs,
+    signal
   );
+
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error("Docker cleanup aborted");
+  }
 
   if (result.exitCode !== 0) {
     throw new Error("Could not list CodePilot Docker containers");
@@ -210,15 +220,22 @@ export async function cleanupDockerTestContainers(
     .map((id) => id.trim())
     .filter(Boolean);
 
-  await Promise.all(
-    containerIds.map((id) => runDockerCommand(["rm", "-f", id], timeoutMs))
-  );
+  let removedCount = 0;
 
-  if (containerIds.length > 0) {
+  for (const id of containerIds) {
+    if (signal?.aborted) {
+      throw signal.reason ?? new Error("Docker cleanup aborted");
+    }
+
+    await runDockerCommand(["rm", "-f", id], timeoutMs, signal);
+    removedCount += 1;
+  }
+
+  if (removedCount > 0) {
     logger.info(
       {
         event: "orphaned_docker_containers_cleaned",
-        count: containerIds.length,
+        count: removedCount,
       },
       "Orphaned Docker test containers cleaned up"
     );
