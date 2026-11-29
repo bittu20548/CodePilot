@@ -69,7 +69,8 @@ function validateOptions(options: DockerExecutionOptions): {
 
 async function runDockerCommandWithOutput(
   args: string[],
-  timeoutMs = 10_000
+  timeoutMs = 10_000,
+  signal?: AbortSignal
 ): Promise<{ exitCode: number | null; stdout: string }> {
   const maxTimerDelayMs = 2_147_483_647;
 
@@ -81,6 +82,10 @@ async function runDockerCommandWithOutput(
     throw new Error(
       `timeoutMs must be an integer between 1 and ${maxTimerDelayMs}`
     );
+  }
+
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error("Docker command aborted");
   }
 
   return new Promise((resolve, reject) => {
@@ -96,38 +101,69 @@ async function runDockerCommandWithOutput(
     });
 
     let settled = false;
-    let failure: Error | undefined;
+    let failure: unknown;
+    let hasFailure = false;
     let stdout = "";
+    let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (forceKillTimer) clearTimeout(forceKillTimer);
+      signal?.removeEventListener("abort", abortHandler);
+    };
+
+    const abortHandler = () => {
+      if (settled || hasFailure) return;
+
+      hasFailure = true;
+      failure = signal?.reason ?? new Error("Docker command aborted");
+
+      child.kill("SIGTERM");
+
+      forceKillTimer = setTimeout(() => {
+        if (!settled) child.kill("SIGKILL");
+      }, 2_000);
+    };
 
     const timer = setTimeout(() => {
+      if (settled || hasFailure) return;
+
+      hasFailure = true;
       failure = new Error(`Docker command timed out after ${timeoutMs}ms`);
       child.kill("SIGKILL");
     }, timeoutMs);
 
     child.stdout.on("data", (chunk: Buffer) => {
-      if (failure) return;
+      if (hasFailure) return;
 
       stdout += chunk.toString("utf8");
 
       if (Buffer.byteLength(stdout, "utf8") > MAX_OUTPUT_SIZE) {
+        hasFailure = true;
         failure = new Error("Docker command output exceeded the allowed limit");
         child.kill("SIGKILL");
       }
     });
 
+    signal?.addEventListener("abort", abortHandler, { once: true });
+
+    if (signal?.aborted) {
+      abortHandler();
+    }
+
     child.once("error", (error) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      reject(error);
+      cleanup();
+      reject(hasFailure ? failure : error);
     });
 
     child.once("close", (exitCode) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
 
-      if (failure) {
+      if (hasFailure) {
         reject(failure);
         return;
       }
@@ -139,9 +175,10 @@ async function runDockerCommandWithOutput(
 
 export async function runDockerCommand(
   args: string[],
-  timeoutMs = 10_000
+  timeoutMs = 10_000,
+  signal?: AbortSignal
 ): Promise<{ exitCode: number | null }> {
-  const result = await runDockerCommandWithOutput(args, timeoutMs);
+  const result = await runDockerCommandWithOutput(args, timeoutMs, signal);
   return { exitCode: result.exitCode };
 }
 async function removeContainer(name: string): Promise<void> {

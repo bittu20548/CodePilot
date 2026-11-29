@@ -337,6 +337,68 @@ test("rejects when a Docker command exceeds its timeout", async () => {
 });
 
 
+test("rejects an already-aborted Docker command without spawning", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-command-pre-abort-")
+  );
+  const originalPath = process.env.PATH ?? "";
+  const controller = new AbortController();
+  const abortReason = new Error("Docker command cancelled before startup");
+
+  try {
+    process.env.PATH = fixture;
+    controller.abort(abortReason);
+
+    await assert.rejects(
+      runDockerCommand(["version"], 10_000, controller.signal),
+      (error) => {
+        assert.equal(error, abortReason);
+        return true;
+      }
+    );
+  } finally {
+    process.env.PATH = originalPath;
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("cancels a running Docker command and preserves the abort reason", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-command-abort-")
+  );
+  const dockerPath = path.join(fixture, "docker");
+  const originalPath = process.env.PATH ?? "";
+  const controller = new AbortController();
+  const abortReason = new Error("Docker command cancellation requested");
+
+  try {
+    await fs.writeFile(
+      dockerPath,
+      "#!/bin/sh\nexec /bin/sleep 5\n",
+      { mode: 0o755 }
+    );
+
+    await fs.chmod(dockerPath, 0o755);
+    process.env.PATH = `${fixture}:${originalPath}`;
+
+    const execution = runDockerCommand(
+      ["version"],
+      10_000,
+      controller.signal
+    );
+
+    setTimeout(() => controller.abort(abortReason), 100);
+
+    await assert.rejects(execution, (error) => {
+      assert.equal(error, abortReason);
+      return true;
+    });
+  } finally {
+    process.env.PATH = originalPath;
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
+
 test("aborts immediately during Docker startup and cleans up the container", async () => {
   const fixture = await fs.mkdtemp(
     path.join(workspaceRoot, "sandbox-docker-startup-abort-")
