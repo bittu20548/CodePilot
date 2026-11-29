@@ -129,3 +129,63 @@ test("deleted plans cannot be retrieved or approved again", () => {
 
   assert.equal(getPendingChangePlan(created.planId), null);
 });
+
+test("retrieval prunes all expired change plans", () => {
+  const originalDateNow = Date.now;
+
+  try {
+    Date.now = () => 1_000;
+
+    const first = createPendingChangePlan({
+      workspace: "demo-project",
+      files: [createFile("demo-project/src/first.ts")],
+    });
+
+    const second = createPendingChangePlan({
+      workspace: "demo-project",
+      files: [createFile("demo-project/src/second.ts")],
+    });
+
+    Date.now = () => 1_000 + 15 * 60 * 1000;
+
+    assert.equal(getPendingChangePlan(first.planId), null);
+    assert.equal(getPendingChangePlan(second.planId), null);
+  } finally {
+    Date.now = originalDateNow;
+  }
+});
+
+test("evicts the oldest change plan when the store reaches capacity", () => {
+  const originalDateNow = Date.now;
+  const createdIds: string[] = [];
+
+  try {
+    Date.now = () => 1_000;
+
+    for (let index = 0; index < 100; index++) {
+      const created = createPendingChangePlan({
+        workspace: "demo-project",
+        files: [createFile(`demo-project/src/file-${index}.ts`)],
+      });
+
+      createdIds.push(created.planId);
+    }
+
+    Date.now = () => 2_000;
+
+    const newest = createPendingChangePlan({
+      workspace: "demo-project",
+      files: [createFile("demo-project/src/newest.ts")],
+    });
+
+    assert.equal(getPendingChangePlan(createdIds[0]), null);
+    assert.ok(getPendingChangePlan(createdIds[99]));
+    assert.ok(getPendingChangePlan(newest.planId));
+  } finally {
+    Date.now = originalDateNow;
+
+    for (const id of createdIds) {
+      deletePendingChangePlan(id);
+    }
+  }
+});

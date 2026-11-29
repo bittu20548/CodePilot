@@ -12,6 +12,35 @@ export interface PendingProposal {
 const pendingProposals = new Map<string, PendingProposal>();
 
 const PROPOSAL_TTL_MS = 15 * 60 * 1000;
+const MAX_PENDING_PROPOSALS = 100;
+
+function pruneExpiredProposals(now: number): void {
+  for (const [id, proposal] of pendingProposals) {
+    if (now >= proposal.expiresAt) {
+      pendingProposals.delete(id);
+    }
+  }
+}
+
+function evictOldestProposalIfFull(): void {
+  if (pendingProposals.size < MAX_PENDING_PROPOSALS) {
+    return;
+  }
+
+  let oldestId: string | undefined;
+  let oldestExpiry = Infinity;
+
+  for (const [id, proposal] of pendingProposals) {
+    if (proposal.expiresAt < oldestExpiry) {
+      oldestId = id;
+      oldestExpiry = proposal.expiresAt;
+    }
+  }
+
+  if (oldestId) {
+    pendingProposals.delete(oldestId);
+  }
+}
 
 export function createPendingProposal(input: {
   path: string;
@@ -19,6 +48,9 @@ export function createPendingProposal(input: {
   originalHash: string;
 }) {
   const now = Date.now();
+
+  pruneExpiredProposals(now);
+  evictOldestProposalIfFull();
 
   const proposal: PendingProposal = {
     id: randomUUID(),
@@ -40,18 +72,9 @@ export function createPendingProposal(input: {
 export function getPendingProposal(
   proposalId: string
 ): PendingProposal | null {
-  const proposal = pendingProposals.get(proposalId);
+  pruneExpiredProposals(Date.now());
 
-  if (!proposal) {
-    return null;
-  }
-
-  if (Date.now() > proposal.expiresAt) {
-    pendingProposals.delete(proposalId);
-    return null;
-  }
-
-  return proposal;
+  return pendingProposals.get(proposalId) ?? null;
 }
 
 export function deletePendingProposal(proposalId: string): void {

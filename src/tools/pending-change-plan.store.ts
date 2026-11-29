@@ -20,9 +20,38 @@ export interface PendingChangePlan {
 const pendingChangePlans = new Map<string, PendingChangePlan>();
 
 const CHANGE_PLAN_TTL_MS = 15 * 60 * 1000;
+const MAX_PENDING_CHANGE_PLANS = 100;
 const MAX_FILES_PER_PLAN = 10;
 const MAX_FILE_BYTES = 1_000_000;
 const MAX_TOTAL_BYTES = 5_000_000;
+
+function pruneExpiredChangePlans(now: number): void {
+  for (const [id, plan] of pendingChangePlans) {
+    if (now >= plan.expiresAt) {
+      pendingChangePlans.delete(id);
+    }
+  }
+}
+
+function evictOldestChangePlanIfFull(): void {
+  if (pendingChangePlans.size < MAX_PENDING_CHANGE_PLANS) {
+    return;
+  }
+
+  let oldestId: string | undefined;
+  let oldestExpiry = Infinity;
+
+  for (const [id, plan] of pendingChangePlans) {
+    if (plan.expiresAt < oldestExpiry) {
+      oldestId = id;
+      oldestExpiry = plan.expiresAt;
+    }
+  }
+
+  if (oldestId) {
+    pendingChangePlans.delete(oldestId);
+  }
+}
 
 export function createPendingChangePlan(input: {
   workspace: string;
@@ -57,10 +86,7 @@ export function createPendingChangePlan(input: {
       throw new Error(`Invalid content hash for ${file.path}.`);
     }
 
-    const fileBytes = Buffer.byteLength(
-      file.proposedContent,
-      "utf-8"
-    );
+    const fileBytes = Buffer.byteLength(file.proposedContent, "utf-8");
 
     if (fileBytes > MAX_FILE_BYTES) {
       throw new Error(`Proposed file exceeds 1 MB: ${file.path}`);
@@ -78,6 +104,9 @@ export function createPendingChangePlan(input: {
   }
 
   const now = Date.now();
+
+  pruneExpiredChangePlans(now);
+  evictOldestChangePlanIfFull();
 
   const plan: PendingChangePlan = {
     id: randomUUID(),
@@ -99,14 +128,11 @@ export function createPendingChangePlan(input: {
 export function getPendingChangePlan(
   planId: string
 ): PendingChangePlan | null {
+  pruneExpiredChangePlans(Date.now());
+
   const plan = pendingChangePlans.get(planId);
 
   if (!plan) {
-    return null;
-  }
-
-  if (Date.now() > plan.expiresAt) {
-    pendingChangePlans.delete(planId);
     return null;
   }
 
