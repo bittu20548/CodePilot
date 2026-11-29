@@ -722,8 +722,94 @@ if (process.argv[2] === "ps") {
 
     await assert.rejects(
       cleanupDockerTestContainers(100),
-      /Docker command timed out after 100ms/
+      /Docker cleanup timed out after 100ms/
     );
+  } finally {
+    process.env.PATH = originalPath;
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test("enforces one total deadline across orphaned-container removals", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-cleanup-deadline-")
+  );
+
+  const originalPath = process.env.PATH ?? "";
+  const dockerPath = path.join(fixture, "docker");
+  const cleanupLog = path.join(fixture, "cleanup.log");
+
+  try {
+    await fs.writeFile(
+      dockerPath,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+const command = process.argv[2];
+
+if (command === "ps") {
+  process.stdout.write(
+    ["container-one", "container-two"].join(String.fromCharCode(10)) +
+    String.fromCharCode(10)
+  );
+} else if (command === "rm") {
+  const id = process.argv[process.argv.length - 1];
+
+  fs.appendFileSync(
+    ${JSON.stringify(cleanupLog)},
+    id + String.fromCharCode(10)
+  );
+
+  if (id === "container-one") {
+    setTimeout(() => process.exit(0), 600);
+  } else {
+    setInterval(() => {}, 1000);
+  }
+}
+`,
+      { mode: 0o755 }
+    );
+
+    await fs.chmod(dockerPath, 0o755);
+    process.env.PATH = `${fixture}:${originalPath}`;
+
+    const cleanup = cleanupDockerTestContainers(3_000);
+    const rejection = assert.rejects(
+      cleanup,
+      /Docker cleanup timed out after 3000ms/
+    );
+
+    let secondRemovalStarted = false;
+
+    for (let attempt = 0; attempt < 250; attempt += 1) {
+      try {
+        const calls = (await fs.readFile(cleanupLog, "utf8"))
+          .trim()
+          .split(String.fromCharCode(10));
+
+        if (calls.includes("container-two")) {
+          secondRemovalStarted = true;
+          break;
+        }
+      } catch {
+        // The first Docker removal has not started yet.
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    assert.equal(
+      secondRemovalStarted,
+      true,
+      "Second container removal did not start before the total deadline"
+    );
+
+    await rejection;
+
+    const cleanupCalls = (await fs.readFile(cleanupLog, "utf8"))
+      .trim()
+      .split(String.fromCharCode(10));
+
+    assert.deepEqual(cleanupCalls, ["container-one", "container-two"]);
   } finally {
     process.env.PATH = originalPath;
     await fs.rm(fixture, { recursive: true, force: true });

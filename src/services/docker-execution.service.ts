@@ -193,7 +193,11 @@ export async function cleanupDockerTestContainers(
   timeoutMs = 10_000,
   signal?: AbortSignal
 ): Promise<void> {
-  if (!Number.isInteger(timeoutMs) || timeoutMs < 1) {
+  if (
+    !Number.isInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > 2_147_483_647
+  ) {
     throw new Error("Docker cleanup timeout must be a positive integer");
   }
 
@@ -201,44 +205,71 @@ export async function cleanupDockerTestContainers(
     throw signal.reason ?? new Error("Docker cleanup aborted");
   }
 
-  const result = await runDockerCommandWithOutput(
-    ["ps", "-aq", "--filter", "name=^/codepilot-test-"],
-    timeoutMs,
-    signal
-  );
+  const cleanupController = new AbortController();
+  const abortFromCaller = () => {
+    cleanupController.abort(
+      signal?.reason ?? new Error("Docker cleanup aborted")
+    );
+  };
 
-  if (signal?.aborted) {
-    throw signal.reason ?? new Error("Docker cleanup aborted");
-  }
+  signal?.addEventListener("abort", abortFromCaller, { once: true });
 
-  if (result.exitCode !== 0) {
-    throw new Error("Could not list CodePilot Docker containers");
-  }
+  const deadlineTimer = setTimeout(() => {
+    cleanupController.abort(
+      new Error(`Docker cleanup timed out after ${timeoutMs}ms`)
+    );
+  }, timeoutMs);
 
-  const containerIds = result.stdout
-    .split("\n")
-    .map((id) => id.trim())
-    .filter(Boolean);
+  const cleanupSignal = cleanupController.signal;
 
-  let removedCount = 0;
+  try {
+    const result = await runDockerCommandWithOutput(
+      ["ps", "-aq", "--filter", "name=^/codepilot-test-"],
+      timeoutMs,
+      cleanupSignal
+    );
 
-  for (const id of containerIds) {
-    if (signal?.aborted) {
-      throw signal.reason ?? new Error("Docker cleanup aborted");
+    if (cleanupSignal.aborted) {
+      throw cleanupSignal.reason ?? new Error("Docker cleanup aborted");
     }
 
-    await runDockerCommand(["rm", "-f", id], timeoutMs, signal);
-    removedCount += 1;
-  }
+    if (result.exitCode !== 0) {
+      throw new Error("Could not list CodePilot Docker containers");
+    }
 
-  if (removedCount > 0) {
-    logger.info(
-      {
-        event: "orphaned_docker_containers_cleaned",
-        count: removedCount,
-      },
-      "Orphaned Docker test containers cleaned up"
-    );
+    const containerIds = result.stdout
+      .split("\n")
+      .map((id) => id.trim())
+      .filter(Boolean);
+
+    let removedCount = 0;
+
+    for (const id of containerIds) {
+      if (cleanupSignal.aborted) {
+        throw cleanupSignal.reason ?? new Error("Docker cleanup aborted");
+      }
+
+      await runDockerCommand(["rm", "-f", id], timeoutMs, cleanupSignal);
+
+      if (cleanupSignal.aborted) {
+        throw cleanupSignal.reason ?? new Error("Docker cleanup aborted");
+      }
+
+      removedCount += 1;
+    }
+
+    if (removedCount > 0) {
+      logger.info(
+        {
+          event: "orphaned_docker_containers_cleaned",
+          count: removedCount,
+        },
+        "Orphaned Docker test containers cleaned up"
+      );
+    }
+  } finally {
+    clearTimeout(deadlineTimer);
+    signal?.removeEventListener("abort", abortFromCaller);
   }
 }
 async function stopContainer(
