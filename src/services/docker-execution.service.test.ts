@@ -14,6 +14,17 @@ import { env } from "../config/env";
 
 const workspaceRoot = path.resolve(process.cwd(), env.WORKSPACE_ROOT);
 
+test("rejects invalid Docker command timeout values before spawning", async () => {
+  const invalidValues = [0, -1, 1.5, NaN, Infinity, 2_147_483_648];
+
+  for (const timeoutMs of invalidValues) {
+    await assert.rejects(
+      runDockerCommand(["version"], timeoutMs),
+      /timeoutMs must be an integer between 1 and 2147483647/
+    );
+  }
+});
+
 test("runs project tests inside Docker", async () => {
   const fixture = await fs.mkdtemp(
     path.join(workspaceRoot, "sandbox-docker-test-")

@@ -71,6 +71,18 @@ async function runDockerCommandWithOutput(
   args: string[],
   timeoutMs = 10_000
 ): Promise<{ exitCode: number | null; stdout: string }> {
+  const maxTimerDelayMs = 2_147_483_647;
+
+  if (
+    !Number.isInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > maxTimerDelayMs
+  ) {
+    throw new Error(
+      `timeoutMs must be an integer between 1 and ${maxTimerDelayMs}`
+    );
+  }
+
   return new Promise((resolve, reject) => {
     const child = spawn("docker", args, {
       shell: false,
