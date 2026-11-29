@@ -663,3 +663,77 @@ test("rejects an already-aborted external signal before calling the LLM", async 
 
   assert.equal(chatCalled, false);
 });
+
+
+test("propagates external cancellation into an active tool and stops the agent loop", async () => {
+  const controller = new AbortController();
+  let toolSignal: AbortSignal | undefined;
+  let llmCalls = 0;
+
+  const operation = runAgentLoop({
+    llm: {
+      chat: async () => {
+        llmCalls++;
+        return toolResponse("list_files", { path: "demo-project" });
+      },
+    },
+    conversation: [],
+    message: "Inspect the workspace",
+    workspace: "demo-project",
+    signal: controller.signal,
+    runTool: async (tool, input, signal) => {
+      toolSignal = signal;
+      return new Promise((_, reject) => {
+        signal?.addEventListener("abort", () => {
+          reject(signal.reason);
+        }, { once: true });
+      });
+    },
+    prepareToolResult: (_tool, value) => value,
+    serializeObservation: JSON.stringify,
+    buildSynthesisMessages: () => {
+      throw new Error("Synthesis must not run after cancellation");
+    },
+    validateFinalAnswer: (content) => content,
+  });
+
+  setTimeout(() => {
+    controller.abort(new Error("Client disconnected"));
+  }, 10);
+
+  await assert.rejects(operation, /Client disconnected/);
+
+  assert.ok(toolSignal);
+  assert.equal(toolSignal.aborted, true);
+  assert.equal(llmCalls, 1);
+});
+
+test("rejects an already-aborted agent request before calling the LLM", async () => {
+  const controller = new AbortController();
+  controller.abort(new Error("Client disconnected"));
+
+  let llmCalls = 0;
+
+  await assert.rejects(
+    runAgentLoop({
+      llm: {
+        chat: async () => {
+          llmCalls++;
+          return { model: "fake-model", content: "{}" };
+        },
+      },
+      conversation: [],
+      message: "Inspect the workspace",
+      workspace: "demo-project",
+      signal: controller.signal,
+      runTool: async (tool, input) => ({ tool, input, result: {} }),
+      prepareToolResult: (_tool, value) => value,
+      serializeObservation: JSON.stringify,
+      buildSynthesisMessages: () => [],
+      validateFinalAnswer: (content) => content,
+    }),
+    /Client disconnected/
+  );
+
+  assert.equal(llmCalls, 0);
+});

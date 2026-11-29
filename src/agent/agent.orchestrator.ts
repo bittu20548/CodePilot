@@ -16,6 +16,7 @@ interface AgentOrchestratorOptions {
   message: string;
   workspace: string;
   requireToolCall?: boolean;
+  signal?: AbortSignal;
   toolTimeoutMs?: number;
   llmTimeoutMs?: number;
 
@@ -121,14 +122,41 @@ export async function chatWithTimeout(
 
 async function withTimeout<T>(
   operation: (signal: AbortSignal) => Promise<T>,
-  timeoutMs: number
+  timeoutMs: number,
+  externalSignal?: AbortSignal
 ): Promise<T> {
   const controller = new AbortController();
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let abortHandler: (() => void) | undefined;
+
+  if (externalSignal?.aborted) {
+    throw externalSignal.reason ?? new Error("Operation aborted");
+  }
 
   try {
+    const cancellation = new Promise<never>((_, reject) => {
+      if (!externalSignal) return;
+
+      abortHandler = () => {
+        const reason =
+          externalSignal.reason ?? new Error("Operation aborted");
+
+        controller.abort(reason);
+        reject(reason);
+      };
+
+      if (externalSignal.aborted) {
+        abortHandler();
+      } else {
+        externalSignal.addEventListener("abort", abortHandler, {
+          once: true,
+        });
+      }
+    });
+
     return await Promise.race([
       operation(controller.signal),
+      cancellation,
       new Promise<T>((_, reject) => {
         timeout = setTimeout(() => {
           const error = new Error(
@@ -144,6 +172,10 @@ async function withTimeout<T>(
     if (timeout) {
       clearTimeout(timeout);
     }
+
+    if (externalSignal && abortHandler) {
+      externalSignal.removeEventListener("abort", abortHandler);
+    }
   }
 }
 
@@ -156,6 +188,7 @@ export async function runAgentLoop(
     message,
     workspace,
     requireToolCall = false,
+    signal,
     toolTimeoutMs = DEFAULT_TOOL_TIMEOUT_MS,
     llmTimeoutMs = DEFAULT_LLM_TIMEOUT_MS,
     runTool,
@@ -174,10 +207,15 @@ export async function runAgentLoop(
   let malformedResponseRetries = 0;
 
   for (let step = 0; step < MAX_TOOL_CALLS; step++) {
+    if (signal?.aborted) {
+      throw signal.reason ?? new Error("Agent request aborted");
+    }
+
     const aiResult = await chatWithTimeout(
       llm,
       conversation,
-      llmTimeoutMs
+      llmTimeoutMs,
+      { signal }
     );
 
     model = aiResult.model;
@@ -261,10 +299,15 @@ Use existing observations to provide a final answer.
 
     try {
       observation = await withTimeout(
-        (signal) => runTool(action.tool, action.input, signal),
-        toolTimeoutMs
+        (toolSignal) => runTool(action.tool, action.input, toolSignal),
+        toolTimeoutMs,
+        signal
       );
     } catch (error) {
+      if (signal?.aborted) {
+        throw signal.reason ?? new Error("Agent request aborted");
+      }
+
       observation = {
         tool: action.tool,
         input: action.input,
@@ -314,6 +357,10 @@ Use this evidence to decide your next action.
   }
 
   if (!finalAnswer) {
+    if (signal?.aborted) {
+      throw signal.reason ?? new Error("Agent request aborted");
+    }
+
     const synthesisMessages = buildSynthesisMessages(
       message,
       workspace,
@@ -323,7 +370,8 @@ Use this evidence to decide your next action.
     const finalResult = await chatWithTimeout(
       llm,
       synthesisMessages,
-      llmTimeoutMs
+      llmTimeoutMs,
+      { signal }
     );
 
     model = finalResult.model;

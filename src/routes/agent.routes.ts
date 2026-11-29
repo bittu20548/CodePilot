@@ -623,6 +623,16 @@ async function runTool(
 }
 
 router.post("/", async (req, res) => {
+  const controller = new AbortController();
+
+  const handleClose = () => {
+    if (!res.writableEnded) {
+      controller.abort(new Error("Client disconnected"));
+    }
+  };
+
+  res.on("close", handleClose);
+
   try {
     const validation = requestSchema.safeParse(req.body);
 
@@ -636,6 +646,29 @@ router.post("/", async (req, res) => {
 
     const { message, workspace, conversationId: requestedConversationId } =
       validation.data;
+
+    const runRequestTool = async (
+      tool: string,
+      input: Record<string, unknown>,
+      selectedWorkspace = workspace
+    ): Promise<ToolObservation> => {
+      if (controller.signal.aborted) {
+        throw controller.signal.reason ?? new Error("Client disconnected");
+      }
+
+      const observation = await runTool(
+        tool,
+        input,
+        selectedWorkspace,
+        controller.signal
+      );
+
+      if (controller.signal.aborted) {
+        throw controller.signal.reason ?? new Error("Client disconnected");
+      }
+
+      return observation;
+    };
 
     await resolveWorkspacePath(workspace);
 
@@ -688,7 +721,7 @@ router.post("/", async (req, res) => {
     let model = "deterministic-source-inspector";
 
     if (codeChangeRequested) {
-      const proposalObservation = await runTool(
+      const proposalObservation = await runRequestTool(
         "propose_change_plan",
         {
           workspace,
@@ -737,7 +770,7 @@ router.post("/", async (req, res) => {
           .join("\\n\\n");
       }
     } else if (semanticSearchRequested) {    } else if (semanticSearchRequested) {
-      const semanticObservation = await runTool(
+      const semanticObservation = await runRequestTool(
         "semantic_search",
         {
           path: workspace,
@@ -772,7 +805,11 @@ router.post("/", async (req, res) => {
               conversationHistory
             ),
             DEFAULT_LLM_TIMEOUT_MS,
-            { format: "text", numPredict: 700 }
+            {
+              format: "text",
+              numPredict: 700,
+              signal: controller.signal,
+            }
           );
 
           finalAnswer = synthesis.content;
@@ -780,7 +817,7 @@ router.post("/", async (req, res) => {
         }
       }
     } else if (repositoryAnalysisRequired) {
-      const analysisObservation = await runTool(
+      const analysisObservation = await runRequestTool(
         "analyze_repository",
         {
           path: workspace,
@@ -812,7 +849,7 @@ router.post("/", async (req, res) => {
           ? relativePath
           : `${workspace}/${relativePath}`;
 
-        const observation = await runTool(
+        const observation = await runRequestTool(
           "read_file",
           { path: filePath },
           workspace
@@ -892,6 +929,7 @@ router.post("/", async (req, res) => {
             format: "text",
             numPredict: 700,
             numCtx: 8192,
+            signal: controller.signal,
           }
         );
 
@@ -902,7 +940,7 @@ router.post("/", async (req, res) => {
       const query =
         extractSearchQuery(contextualMessage) ?? contextualMessage.slice(0, 200);
 
-      const searchObservation = await runTool(
+      const searchObservation = await runRequestTool(
         "search_code",
         {
           path: workspace,
@@ -930,7 +968,7 @@ router.post("/", async (req, res) => {
         finalAnswer =
           "I searched the selected workspace but could not identify the requested source declaration. Its implementation has not been verified.";
       } else {
-        const readObservation = await runTool(
+        const readObservation = await runRequestTool(
           "read_file",
           {
             path: definitionPath,
@@ -1047,6 +1085,7 @@ ${workspace}
         message,
         workspace,
         requireToolCall: true,
+        signal: controller.signal,
 
         runTool: (tool, input, signal) =>
           runTool(tool, input, workspace, signal),
@@ -1063,12 +1102,20 @@ ${workspace}
       toolsUsed.push(...agentResult.toolsUsed);
     }
 
+    if (controller.signal.aborted || res.destroyed) {
+      return;
+    }
+
     await saveMessage(
       activeConversation.id,
       workspace,
       "assistant",
       finalAnswer
     );
+
+    if (controller.signal.aborted || res.destroyed) {
+      return;
+    }
 
     return res.json({
       success: true,
@@ -1091,6 +1138,10 @@ ${workspace}
       },
     });
   } catch (error) {
+    if (controller.signal.aborted || res.destroyed) {
+      return;
+    }
+
     if (error instanceof LLMTimeoutError) {
       logger.warn(
         { event: "llm_request_timeout", err: error },
@@ -1116,6 +1167,8 @@ ${workspace}
       success: false,
       error: "Agent execution failed",
     });
+  } finally {
+    res.off("close", handleClose);
   }
 });
 
