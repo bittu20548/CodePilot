@@ -364,27 +364,19 @@ export async function executeInDockerSandbox(
       abortHandler();
     }
 
-    child.once("error", async (error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-
-      await stopPromise;
-      await removeContainer(containerName);
-      reject(error);
-    });
-
-    child.once("close", async (exitCode) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-
+    const cleanupContainer = async (): Promise<void> => {
       if (stopPromise) {
-        await stopPromise;
+        try {
+          await stopPromise;
+        } catch {
+          // Cleanup must not hide the Docker execution result.
+        }
       }
 
       await removeContainer(containerName);
+    };
 
+    const completeExecution = (exitCode: number | null): void => {
       if (options.signal?.aborted) {
         reject(
           options.signal.reason ??
@@ -408,6 +400,30 @@ export async function executeInDockerSandbox(
         stdout,
         stderr,
       });
+    };
+
+    child.once("error", (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+
+      // EventEmitter does not await async listeners. Handle both outcomes.
+      void cleanupContainer().then(
+        () => reject(error),
+        () => reject(error)
+      );
+    });
+
+    child.once("close", (exitCode) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+
+      // Cleanup is best-effort; preserve the process result either way.
+      void cleanupContainer().then(
+        () => completeExecution(exitCode),
+        () => completeExecution(exitCode)
+      );
     });
   });
 }

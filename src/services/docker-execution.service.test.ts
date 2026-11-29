@@ -96,6 +96,48 @@ test("rejects a directory outside CodePilot sandbox snapshots", async () => {
   );
 });
 
+
+test("settles execution when the Docker CLI cannot be spawned", async () => {
+  const fixture = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-spawn-error-")
+  );
+  const unavailablePath = await fs.mkdtemp(
+    path.join(workspaceRoot, "sandbox-docker-missing-path-")
+  );
+  const originalPath = process.env.PATH ?? "";
+  let snapshot: Awaited<ReturnType<typeof createSandboxWorkspace>> | undefined;
+
+  try {
+    await fs.writeFile(
+      path.join(fixture, "package.json"),
+      JSON.stringify({
+        name: "docker-spawn-error-test",
+        version: "1.0.0",
+        scripts: { test: "node --test" },
+      })
+    );
+
+    snapshot = await createSandboxWorkspace(
+      path.relative(workspaceRoot, fixture)
+    );
+
+    process.env.PATH = unavailablePath;
+
+    await assert.rejects(
+      executeInDockerSandbox(snapshot.path),
+      (error: NodeJS.ErrnoException) => {
+        assert.equal(error.code, "ENOENT");
+        return true;
+      }
+    );
+  } finally {
+    process.env.PATH = originalPath;
+    if (snapshot) await snapshot.cleanup();
+    await fs.rm(fixture, { recursive: true, force: true });
+    await fs.rm(unavailablePath, { recursive: true, force: true });
+  }
+});
+
 test("times out and cleans up a running Docker test container", async () => {
   const fixture = await fs.mkdtemp(
     path.join(workspaceRoot, "sandbox-docker-timeout-")
